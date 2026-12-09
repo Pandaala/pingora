@@ -26,7 +26,7 @@
 //! Without a trusted-source policy, every connection must start with a valid
 //! header (like HAProxy `accept-proxy`) or the downstream handshake is rejected.
 //! With [`crate::listeners::TcpSocketOptions::proxy_protocol_trusted_sources`],
-//! only trusted transport peers are inspected and the policy is opportunistic:
+//! the default policy inspects only trusted transport peers and is opportunistic:
 //! a trusted peer without a recognizable PROXY header is served as a normal
 //! direct connection. Network controls must therefore ensure that trusted peers
 //! inject the header instead of forwarding attacker-controlled leading bytes.
@@ -99,6 +99,17 @@ pub struct ProxyHeader {
     pub destination: Option<StdSockAddr>,
 }
 
+/// The PROXY parser behavior selected once for an incoming connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyProtocolAction {
+    /// Pass the transport bytes directly to the next protocol.
+    Skip,
+    /// Inspect the prefix and consume a recognizable PROXY header, if present.
+    Optional,
+    /// Require a valid PROXY header before serving the connection.
+    Required,
+}
+
 /// Decides which peers may speak PROXY protocol to a listener.
 ///
 /// A PROXY header is unauthenticated, so it may only be honoured from peers the
@@ -106,8 +117,23 @@ pub struct ProxyHeader {
 /// from the embedding application, since pingora deliberately carries no CIDR
 /// parser; this mirrors [`crate::listeners::ConnectionFilter`].
 pub trait ProxyProtocolTrust: std::fmt::Debug + Send + Sync {
-    /// Whether `addr`, the transport-level peer, may send a PROXY header.
-    fn is_trusted(&self, addr: &StdSockAddr) -> bool;
+    /// Whether the default conditional policy should inspect this transport peer.
+    fn is_trusted(&self, _addr: &StdSockAddr) -> bool {
+        false
+    }
+
+    /// Select the parser action before reading any bytes. Dynamic policies may
+    /// override this method to sample one policy generation per handshake.
+    fn action(&self, peer: Option<&StdSockAddr>) -> Result<ProxyProtocolAction> {
+        match peer {
+            Some(addr) if self.is_trusted(addr) => Ok(ProxyProtocolAction::Optional),
+            Some(_) => Ok(ProxyProtocolAction::Skip),
+            None => Error::e_explain(
+                HandshakeError,
+                "proxy protocol: peer address unavailable in conditional-trust mode",
+            ),
+        }
+    }
 }
 
 /// Whether the stream begins with something that looks like a PROXY header,
@@ -378,10 +404,8 @@ where
 /// * `enabled == false` — returns immediately, connection untouched.
 /// * `trusted == None` — mandatory mode: every connection must begin with a
 ///   valid header (HAProxy `accept-proxy`).
-/// * `trusted == Some(_)` — source-conditional mode: only a trusted peer is
-///   examined, and then only if it actually sent a header. Untrusted peers are
-///   served as ordinary direct connections and their bytes are never read, so a
-///   forged header from one can never be honoured.
+/// * `trusted == Some(_)` — select an action using the transport peer before
+///   any PROXY read, peek, or address rewrite.
 pub(crate) async fn apply(
     stream: &mut Stream,
     enabled: bool,
@@ -399,23 +423,10 @@ pub(crate) async fn apply(
             .get_socket_digest()
             .and_then(|d| d.peer_addr().cloned())
             .and_then(|a| a.as_inet().copied());
-        let Some(peer) = peer else {
-            // The peer cannot be identified, so no trust decision is possible.
-            // Reject rather than parse-and-honor the header: honoring it would
-            // adopt a forged source address from a peer that cannot pass the
-            // trust check. Unreachable today because only TCP listeners carry
-            // `TcpSocketOptions`, but the shape must stay fail-closed for
-            // whatever binds these options next.
-            return Error::e_explain(
-                HandshakeError,
-                "proxy protocol: peer address unavailable in conditional-trust mode",
-            );
-        };
-        if !trust.is_trusted(&peer) {
-            return Ok(());
-        }
-        if !peek_is_proxy_header(stream).await? {
-            return Ok(());
+        match trust.action(peer.as_ref())? {
+            ProxyProtocolAction::Skip => return Ok(()),
+            ProxyProtocolAction::Optional if !peek_is_proxy_header(stream).await? => return Ok(()),
+            ProxyProtocolAction::Optional | ProxyProtocolAction::Required => {}
         }
     }
     apply_proxy_protocol(stream).await

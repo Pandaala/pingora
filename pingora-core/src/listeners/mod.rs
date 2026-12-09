@@ -294,10 +294,9 @@ pub(crate) struct TransportStack {
     tls: Option<Arc<Acceptor>>,
     l4_buffer: L4BufferSettings,
     pre_tls_callback: Option<PreTlsCallback>,
-    // expect a PROXY protocol header on every accepted connection
+    // enable the handshake's PROXY processing
     proxy_protocol: bool,
-    // when set, only these peers may speak PROXY protocol; others are served
-    // as ordinary direct connections
+    // optional per-connection policy, sampled before reading any header
     proxy_protocol_trusted: Option<Arc<dyn ProxyProtocolTrust>>,
 }
 

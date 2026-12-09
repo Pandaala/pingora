@@ -119,22 +119,22 @@ pub struct TcpSocketOptions {
     /// Set the receive buffer size for accepted connections. See
     /// [SO_RCVBUF](https://man7.org/linux/man-pages/man7/socket.7.html).
     pub tcp_recv_buf: Option<usize>,
-    /// Expect every accepted connection to start with a PROXY protocol header
-    /// (v1 and v2 are auto-detected), as sent by L4 load balancers such as
-    /// AWS NLB. The addresses carried by the header replace the socket peer
-    /// and local addresses seen by the rest of the stack. Connections that do
-    /// not start with a valid header are rejected during the downstream
-    /// handshake.
+    /// Enable inbound PROXY protocol before TLS. Versions 1 and 2 are
+    /// auto-detected. Addresses carried by the header replace the socket
+    /// peer and local addresses seen by the rest of the stack. By default
+    /// each connection must start with a valid header; see
+    /// [`Self::proxy_protocol_trusted_sources`] for per-handshake selection.
     ///
     /// The header is unauthenticated, so anything that can reach this listener
     /// directly can claim any source address. Only enable it on listeners that
     /// are reachable exclusively through the trusted load balancer. See
     /// [`crate::protocols::l4::proxy_protocol`] for the full trust model.
     pub proxy_protocol: bool,
-    /// Restrict [`Self::proxy_protocol`] to connections from these peers.
+    /// Select the behavior of [`Self::proxy_protocol`] per handshake.
     ///
     /// `None` (the default) keeps mandatory mode: every connection must carry a
-    /// header. `Some(_)` switches to source-conditional mode, where untrusted
+    /// header. `Some(_)` invokes the policy once. Its default action uses
+    /// source-conditional mode, where untrusted
     /// peers are served as ordinary direct connections and their bytes are never
     /// parsed — this is how one listener serves both load-balanced and direct
     /// traffic without letting a direct client forge a source address.

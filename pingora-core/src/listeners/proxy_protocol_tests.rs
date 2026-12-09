@@ -333,6 +333,87 @@ fn conditional_opts(trust: Arc<dyn ProxyProtocolTrust>) -> TcpSocketOptions {
     }
 }
 
+#[test]
+fn test_proxy_protocol_conditional_requires_known_peer() {
+    assert_eq!(
+        TrustLoopback.action(None).unwrap_err().etype(),
+        &pingora_error::ErrorType::HandshakeError
+    );
+}
+
+#[tokio::test]
+async fn test_proxy_protocol_action_is_sampled_once_at_handshake() {
+    use crate::protocols::l4::proxy_protocol::ProxyProtocolAction;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Debug)]
+    struct Policy(Mutex<Option<ProxyProtocolAction>>);
+    impl ProxyProtocolTrust for Policy {
+        fn action(
+            &self,
+            peer: Option<&std::net::SocketAddr>,
+        ) -> pingora_error::Result<ProxyProtocolAction> {
+            assert!(peer.unwrap().ip().is_loopback());
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .take()
+                .expect("one call per handshake"))
+        }
+    }
+
+    let policy = Arc::new(Policy(Mutex::new(None)));
+    let mut listeners = Listeners::new();
+    listeners.add_tcp_with_settings("127.0.0.1:0", conditional_opts(policy.clone()));
+    let listener = listeners
+        .build(
+            #[cfg(unix)]
+            None,
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let addr = listener.l4.local_addr().unwrap();
+    for action in [
+        ProxyProtocolAction::Optional,
+        ProxyProtocolAction::Required,
+        ProxyProtocolAction::Skip,
+    ] {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let accepted = listener.accept().await.unwrap();
+        *policy.0.lock().unwrap() = Some(action);
+        let direct = b"GET / HTTP/1.1\r\n\r\n";
+        let handshake = accepted.handshake();
+        tokio::pin!(handshake);
+        if action == ProxyProtocolAction::Required {
+            assert!(futures::poll!(&mut handshake).is_pending());
+            assert!(policy
+                .0
+                .lock()
+                .unwrap()
+                .replace(ProxyProtocolAction::Skip)
+                .is_none());
+        }
+        client.write_all(direct).await.unwrap();
+        let result = handshake.await;
+        if action == ProxyProtocolAction::Required {
+            assert!(result.is_err());
+            assert_eq!(
+                policy.0.lock().unwrap().take(),
+                Some(ProxyProtocolAction::Skip)
+            );
+        } else {
+            let mut buf = [0u8; 18];
+            result.unwrap().read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, direct);
+        }
+        assert!(policy.0.lock().unwrap().is_none());
+    }
+}
+
 fn v2_inet_header() -> Vec<u8> {
     let mut header: Vec<u8> = vec![
         0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x21, 0x11,

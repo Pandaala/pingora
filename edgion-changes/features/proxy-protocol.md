@@ -6,8 +6,11 @@
 source and destination replace the socket peer/local addresses exposed through
 the connection digest.
 
-`proxy_protocol_trusted_sources: Some(trust)` changes mandatory mode into
-conditional mode:
+`proxy_protocol_trusted_sources: Some(trust)` calls `ProxyProtocolTrust::action`
+once at handshake with the transport peer. The returned `Skip`, `Optional`
+or `Required` action stays fixed for that connection. An application can
+replace its policy after accept and before this decision. The default action
+uses `is_trusted` and rejects an unavailable peer:
 
 - trusted peers are probed for a PROXY header; a valid header is honored, but
   ordinary traffic without a recognizable header is still accepted directly;
