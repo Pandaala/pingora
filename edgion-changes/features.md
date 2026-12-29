@@ -84,7 +84,8 @@ snapshot are tracked in
    alone.
 9. An H2 upstream request-body capacity wait is always finite. A configured
    write timeout wins unchanged; otherwise the proxy applies its protocol-local
-   progress floor. Expiry without qualified response END_STREAM fails and
+   progress floor. A validated header-only response queued through `Done`
+   also qualifies at that capacity deadline. Expiry without qualified response END_STREAM fails and
    resets the stream rather than manufacturing clean completion. Every
    successful upload abandonment cancels its outstanding capacity request
    before response delivery continues.

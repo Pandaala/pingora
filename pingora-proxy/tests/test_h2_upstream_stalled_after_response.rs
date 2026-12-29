@@ -39,6 +39,125 @@ const UPLOAD_LEN: usize = 1024 * 1024;
 
 const RESPONSE_BODY: &str = "the complete response body";
 
+#[derive(Clone, Copy, Debug)]
+enum EarlyReply {
+    Headers,
+    EmptyData,
+    InvalidLength,
+    Silent,
+    ResumeUpload,
+}
+
+// Exhaust the receive window before replying. Keep driving the connection
+// and retain the request stream so neither a reset nor EOF unblocks the writer.
+async fn post_after_window_fills(reply: EarlyReply, timeout_ms: Option<u64>) -> reqwest::Response {
+    init_without_mock_origin();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (observed, received) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (io, _) = listener.accept().await.unwrap();
+        let mut conn = h2::server::handshake(io).await.unwrap();
+        let (req, mut respond) = conn.accept().await.unwrap().unwrap();
+        let mut body = req.into_body();
+        let exchange = async {
+            let mut bytes = 0;
+            while bytes < 65_535 {
+                bytes += body.data().await.unwrap().unwrap().len();
+            }
+            // Let the proxy enter its next capacity wait before sending HEADERS.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            if !matches!(reply, EarlyReply::Silent) {
+                let response = Response::builder()
+                    .status(StatusCode::PAYLOAD_TOO_LARGE)
+                    .header("x-origin", "upload-limit")
+                    .header(
+                        "content-length",
+                        if matches!(reply, EarlyReply::InvalidLength) {
+                            "1"
+                        } else {
+                            "0"
+                        },
+                    )
+                    .body(())
+                    .unwrap();
+                let data = matches!(reply, EarlyReply::EmptyData);
+                let mut send = respond.send_response(response, !data).unwrap();
+                if data {
+                    send.send_data(Bytes::new(), true).unwrap();
+                }
+            }
+            if matches!(reply, EarlyReply::ResumeUpload) {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                body.flow_control().release_capacity(bytes).unwrap();
+                while let Some(chunk) = body.data().await {
+                    let n = chunk.unwrap().len();
+                    bytes += n;
+                    body.flow_control().release_capacity(n).unwrap();
+                }
+            }
+            observed.send(bytes).unwrap();
+        };
+        tokio::select! {
+            () = exchange => {}
+            _ = conn.accept() => panic!("unexpected retry or connection close"),
+        }
+        while conn.accept().await.is_some() {}
+    });
+    let response = post_through_proxy(port, timeout_ms, None).await.unwrap();
+    let bytes = tokio::time::timeout(Duration::from_secs(5), received)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bytes,
+        if matches!(reply, EarlyReply::ResumeUpload) {
+            UPLOAD_LEN
+        } else {
+            65_535
+        }
+    );
+    response
+}
+
+async fn assert_early_413(reply: EarlyReply, timeout_ms: Option<u64>) {
+    let start = Instant::now();
+    let response = post_after_window_fills(reply, timeout_ms).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "{reply:?}"
+    );
+    assert_eq!(response.headers()["x-origin"], "upload-limit");
+    assert!(response.bytes().await.unwrap().is_empty());
+    assert!(start.elapsed() < Duration::from_secs(if timeout_ms.is_some() { 5 } else { 30 }));
+}
+
+#[tokio::test]
+async fn stalled_upload_preserves_413_with_either_end_frame() {
+    assert_early_413(EarlyReply::EmptyData, Some(600)).await;
+    assert_early_413(EarlyReply::Headers, Some(600)).await;
+}
+
+#[tokio::test]
+async fn stalled_upload_preserves_header_only_413_on_default_floor() {
+    assert_early_413(EarlyReply::Headers, None).await;
+}
+
+#[tokio::test]
+async fn header_only_413_does_not_stop_a_progressing_upload() {
+    assert_early_413(EarlyReply::ResumeUpload, Some(600)).await;
+}
+
+#[tokio::test]
+async fn stalled_upload_requires_a_valid_response() {
+    for reply in [EarlyReply::Silent, EarlyReply::InvalidLength] {
+        let response = post_after_window_fills(reply, Some(600)).await;
+        assert!(response.status().is_server_error(), "{reply:?}");
+        assert!(!response.headers().contains_key("x-origin"));
+    }
+}
+
 /// Spawn a cleartext-h2 origin that answers ONE request and then goes quiet:
 /// it never reads the request body, never resets the stream, and keeps the
 /// connection open. One request only.

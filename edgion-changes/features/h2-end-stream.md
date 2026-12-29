@@ -82,20 +82,21 @@ loop, so while it is blocked the loop is not delivering the upstream response
 either, and a client can be left unanswered while a complete response sits in
 the proxy's buffer.
 
-Two failure shapes are therefore treated as "the origin has stopped receiving",
-and both require the wire flag as well:
+The writer may stop uploading under these conditions:
 
-- the write failed because the stream is GONE (h2 will take no further byte),
-  which is the RFC 9113 section 8.1 reset;
-- the write made no progress for a whole `write_timeout` window. That deadline
-  bounds ONE capacity grant and is re-armed for each, so it really does measure
-  a lack of progress; a peer that keeps granting window, however slowly, never
-  produces it.
-- or, when no such deadline is configured, the write did not finish its chunk
-  within a whole stall-probe interval. That is a coarser test: the probe is
-  created once per chunk and cannot see progress made inside one, so its
-  interval is set correspondingly high and it never preempts a configured
-  `write_timeout`.
+- Terminal DATA was observed and the stream has closed to writes.
+- One capacity wait expires after terminal DATA or after the reader has
+  validated a header-only response and successfully queued `Done`. For
+  example, an origin can return 413 in HEADERS and withhold further window.
+  The proxy then delivers the queued response through the usual filters.
+- With no configured timeout, the per-chunk probe may also stop a write after
+  terminal DATA. It cannot see progress within a chunk, so it never uses the
+  header-only signal.
+
+The header-only signal belongs to one upstream attempt. A status code, a
+zero Content-Length, raw HEADERS, or a reader that returned after queueing
+`Failed` cannot set it. It grants no cache, retry, or response completion
+authority. See the [writer stall regression guard](../review/h2-grpc/h2-writer-capacity-stall-after-response.md).
 
 There is no completely unbounded H2 capacity wait. When the peer supplies no
 `write_timeout`, the pump uses a ten-second protocol-local write-progress floor;
@@ -103,18 +104,18 @@ any explicitly configured shorter or longer timeout wins unchanged. Like the
 configured timeout, the floor is re-armed for each capacity grant and therefore
 does not impose a total upload duration on a stream that keeps making progress.
 
-In both cases the upload is abandoned and the response delivered. Nothing is
+On abandonment the queued response still goes through normal processing. Nothing is
 concealed by that: the request half never receives its END_STREAM, so the
 stream is reset when the exchange ends and the origin sees a truncated upload
 rather than a whole one, and the swallow is logged at `warn`. Before response
 delivery continues, every successful abandonment also cancels the request
 body's outstanding `SendStream` capacity request. This returns capacity already
 assigned to the abandoned stream and prevents a still-live response from
-pinning connection capacity away from sibling streams. Without the wire flag
+pinning connection capacity away from sibling streams. Without qualifying evidence
 every one of these failures still costs the exchange, so a response the origin
 never flagged complete can neither be delivered nor admitted to cache on the
 strength of a stalled write. In particular, expiry of the protocol-local floor
-without the flag is propagated out of the duplex pump, sends
+without that evidence is propagated out of the duplex pump, sends
 `RST_STREAM(CANCEL)`, abandons any partial cache entry, and does not retry after
 a final response has already been committed. The H2 connection itself remains
 eligible for reuse after the failed stream releases its capacity.

@@ -13,17 +13,45 @@ closed: 2026-08-27
 An upstream that flags END_STREAM on its response and then grants no further
 request-body flow-control window -- without ever sending RST_STREAM -- must not
 be allowed to block the request-body write indefinitely, and the bounded
-outcome must DELIVER the response rather than fail the exchange. The wire
-END_STREAM flag plus a stalled write is the conjunction that authorizes
-abandoning the upload; neither half authorizes it alone.
+outcome must preserve the response. Abandoning a stalled upload requires
+terminal DATA evidence or a validated header-only response. Response arrival
+alone must leave a progressing upload running.
 
 Fix suggestions of the form "a `write_timeout` is a local deadline and must
 always fail the exchange, because swallowing it truncates the request body and
-reports success" are **not accepted** in the presence of the wire flag. That
+reports success" are **not accepted** in the presence of qualifying evidence. That
 reasoning was correct as written but rested on a premise this shape breaks; see
 rationale 2.
 
-## Core rationale
+## Header-only regression guard (01-h2-headers-upload)
+
+The original H2-007 positive cases ended with DATA. The wire watcher
+deliberately records terminal HEADERS separately and cannot validate them.
+On `617e13d` with h2 0.4.19, a 1 MiB POST exhausting the 65,535-byte window
+lost an origin's HEADERS-only 413 to a 502 at both 600 ms and the default
+10-second floor. Empty terminal DATA preserved the same 413 at 600 ms.
+
+`pipe_up_to_down_response` sets the attempt-local `header_only_complete`
+only after the initial response passes the EOS and length checks, body and
+trailer reads finish, and `Done` is enqueued. A successful return alone also
+covers `Failed` and closed-pipe exits. Only a per-grant `WriteTimedout` may
+use the new signal. The per-chunk probe cannot see partial progress. Send-half
+errors retain their existing DATA and retry rules. The usual
+`UpstreamDoneReceiving` path cancels reserved capacity and supplies an owed
+`Abandoned` event. Response filtering and cache admission stay independent.
+
+The corrected `test_h2_upstream_stalled_after_response` passed all eight
+cases on h2 0.4.19, including both deadlines, origin header preservation,
+resumed upload to full length, silence and invalid length. Recheck if the
+reader's successful terminal task, channel capacity or timeout granularity
+changes. The [upstream trailer limitation](../upstream-limitations.md) remains.
+
+Edgion checkout `120126f2` locks Pingora `9eb88ed1` and h2 0.4.20.
+`configure_peer_timeouts` can set a write deadline. For an unretried
+upstream write timeout before downstream commit, `pg_fail_to_proxy` can
+render 504. This is source review, not a deployed Gateway observation.
+
+## Original DATA-path rationale (historical)
 
 **1. The wait genuinely has no end without an added bound**
 

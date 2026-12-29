@@ -186,8 +186,8 @@ fn test_bodyless_with_a_real_body_always_closes_at_header_time() {
 /// I2: the write-error swallow must be keyed on the failure SHAPE, not just on
 /// the wire END_STREAM flag.
 ///
-/// `upstream_response_ended` is set for every upstream response the peer ended
-/// cleanly, and it stays set. If it were the whole condition, then after any
+/// `upstream_response_ended` stays set after terminal DATA.
+/// If it were the whole condition, then after any
 /// such response EVERY request-body write failure would be swallowed and the
 /// exchange logged a success -- including an application body filter's own
 /// error and the `Bodyless` contract violation, which have nothing to do with
@@ -242,7 +242,7 @@ fn test_only_stream_gone_write_failures_may_be_swallowed() {
 /// Kept distinct from the stream-gone question on purpose. A `write_timeout`
 /// is a LOCAL deadline and says nothing about the peer by itself, which is why
 /// it must never widen [`upstream_write_failed_because_stream_gone`]; it only
-/// carries meaning in conjunction with the wire END_STREAM flag, and
+/// carries meaning in conjunction with response-end evidence, and
 /// `upstream_write_error_outcome` is the only place that conjunction is formed.
 #[test]
 fn test_a_stalled_write_is_a_separate_swallowable_shape() {
@@ -381,36 +381,39 @@ async fn test_abandoning_an_h2_upload_releases_capacity_to_a_live_sibling_stream
     server.abort();
 }
 
-/// Neither swallowable shape may fire without the wire END_STREAM flag.
-///
-/// The flag is the whole reason the exchange survives a failed request-body
-/// write: it is what says the origin already answered. `PeerEndStream::default`
-/// is the no-watch-installed case, where the flag can never be set -- and every
-/// failure must then cost the exchange, exactly as it did before either shape
-/// existed.
+/// Without terminal DATA, only a validated header-only response paired with
+/// a capacity timeout allows the writer to abandon the upload.
 #[test]
-fn test_no_write_failure_is_swallowed_without_wire_end_stream() {
+fn test_header_only_completion_only_qualifies_a_capacity_timeout() {
+    let complete = AtomicBool::new(false);
     let body_write = UpstreamBodyWrite {
         timeout: None,
         stream_closed: false,
         disposition: UpstreamRequestBodyDisposition::Ordinary,
         eos_write_optional: false,
         upstream_response_ended: PeerEndStream::default(),
+        header_only_complete: &complete,
     };
     assert!(
         !body_write.upstream_response_ended.observed(),
         "a default PeerEndStream is the no-evidence case"
     );
 
-    for (etype, context) in [
-        (H2Error, "cannot reserve capacity"),
-        (WriteError, "while writing h2 request body"),
-        (WriteTimedout, "while writing h2 request body, timeout: 1s"),
-    ] {
-        let e = Error::explain(etype.clone(), context.to_string());
-        assert!(
-            upstream_write_error_outcome(e, true, &body_write).is_err(),
-            "{etype:?} must fail the exchange with no wire END_STREAM evidence"
-        );
+    for validated in [false, true] {
+        complete.store(validated, Ordering::Release);
+        for etype in [H2Error, WriteError, WriteTimedout, InternalError] {
+            let e = Error::explain(etype.clone(), "upload failed");
+            let outcome = upstream_write_error_outcome(e, false, &body_write);
+            if validated && etype == WriteTimedout {
+                assert_eq!(
+                    outcome.unwrap(),
+                    UpstreamBodyOutcome::UpstreamDoneReceiving {
+                        terminal_event_delivered: false,
+                    }
+                );
+            } else {
+                assert_eq!(outcome.unwrap_err().etype(), &etype);
+            }
+        }
     }
 }

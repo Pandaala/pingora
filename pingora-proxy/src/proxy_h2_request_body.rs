@@ -25,6 +25,7 @@ use pingora_error::{
     Result,
 };
 use pingora_http::RequestHeader;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::pump_termination::{
@@ -165,7 +166,7 @@ pub(super) enum UpstreamBodyOutcome {
 
 /// How the pump may write the upstream request body on this attempt.
 #[derive(Debug, Clone)]
-pub(super) struct UpstreamBodyWrite {
+pub(super) struct UpstreamBodyWrite<'a> {
     /// Per-write timeout from the peer options. `None` means the caller did
     /// not choose a timeout; the H2 pump still applies its protocol liveness
     /// floor through [`effective_upstream_write_timeout`].
@@ -199,13 +200,12 @@ pub(super) struct UpstreamBodyWrite {
     /// Source (iv) for the UPSTREAM stream: whether the peer flagged the end of
     /// its response on the wire before tearing the stream down.
     ///
-    /// This is the one fact about a failed h2 write that the write site can
-    /// establish, and it is what `upstream_write_error_outcome` classifies a
-    /// write failure with. The response half is read concurrently in the other
-    /// arm of `proxy_down_to_up`'s `select!`, so the session itself is
-    /// unreachable from here; the flag is a cheap `Arc` handle sampled at the
-    /// moment the write fails.
+    /// The wire watcher publishes terminal DATA only.
     pub(super) upstream_response_ended: PeerEndStream,
+    /// The reader validated a header-only response and queued Done. Only a
+    /// per-capacity timeout may use this, never the coarser per-chunk probe
+    /// (which cannot see partial progress) or a send-half error.
+    pub(super) header_only_complete: &'a AtomicBool,
 }
 
 /// Classify a failed upstream request-body write.
@@ -239,13 +239,12 @@ pub(super) struct UpstreamBodyWrite {
 /// For the same reason it is safe that the flag says nothing about the reset's
 /// error code: a non-`NO_ERROR` reset after a complete response leaves the flag
 /// set, but the read half rejects that reason and fails the exchange anyway.
-/// Without the flag -- any other write failure, and every stream whose response
-/// the peer never flagged complete -- the error is returned unchanged.
+/// A completed header-only response has no terminal DATA. For a capacity
+/// timeout the reader's positive completion latch covers that case.
 ///
 /// # Why the flag is not sufficient on its own
 ///
-/// `upstream_response_ended` is set for EVERY upstream response the peer ended
-/// cleanly, reset or not, and it stays set for the life of the exchange. Taken
+/// `upstream_response_ended` stays set after terminal DATA, reset or not. Taken
 /// alone it would therefore swallow every request-body write failure that can
 /// happen after the response arrives, including ones that have nothing to do
 /// with the peer having stopped listening -- an application body filter's own
@@ -272,9 +271,7 @@ pub(super) struct UpstreamBodyWrite {
 /// not draining `rx` either, and the upstream response tasks sit undelivered
 /// in a `TASK_BUFFER_SIZE` channel. Failing the exchange therefore answers the
 /// client with a 502 while a complete response is sitting in the proxy's own
-/// buffer -- and with no `write_timeout` configured at all the write never
-/// returns and the client is answered never (that is what the stall probe in
-/// `send_body_to2` bounds).
+/// buffer. The same applies when the default progress floor expires.
 ///
 /// Delivering the response the origin actually sent is the best of those three
 /// outcomes, and it conceals nothing:
@@ -291,17 +288,17 @@ pub(super) struct UpstreamBodyWrite {
 pub(super) fn upstream_write_error_outcome(
     e: Box<Error>,
     terminal_event_delivered: bool,
-    body_write: &UpstreamBodyWrite,
+    body_write: &UpstreamBodyWrite<'_>,
 ) -> Result<UpstreamBodyOutcome> {
-    if !body_write.upstream_response_ended.observed() {
-        return Err(e.into_up());
-    }
-    if upstream_write_failed_because_stream_gone(&e) {
+    let wire_ended = body_write.upstream_response_ended.observed();
+    if wire_ended && upstream_write_failed_because_stream_gone(&e) {
         warn!(
             target: "pingora_proxy::proxy_h2",
             "upstream stopped receiving the request body after flagging its response complete: {e}"
         );
-    } else if upstream_write_stalled_after_response(&e) {
+    } else if upstream_write_stalled_after_response(&e)
+        && (wire_ended || body_write.header_only_complete.load(Ordering::Acquire))
+    {
         warn!(
             target: "pingora_proxy::proxy_h2",
             "upstream granted no request-body capacity for a whole write window after flagging \
@@ -359,10 +356,8 @@ pub(super) fn upstream_write_failed_because_stream_gone(e: &Error) -> bool {
 /// Deliberately a separate question from
 /// [`upstream_write_failed_because_stream_gone`]: that one asks whether h2 will
 /// ever take another byte on this stream, and a local deadline genuinely does
-/// not answer it. This one is only ever asked in conjunction with
-/// `upstream_response_ended`, and the conjunction is what carries the meaning.
-/// Neither half means anything alone -- a timeout without the wire flag is just
-/// a slow origin and must keep failing the exchange, and the wire flag without
+/// not answer it. A timeout without response-end evidence is just
+/// a slow origin and must keep failing the exchange, and a complete response without
 /// a timeout is the ordinary early-response shape that must keep uploading,
 /// because RFC 9113 lets a server that has answered in full go on receiving the
 /// request body.
@@ -445,7 +440,7 @@ pub(super) async fn write_upstream_body_watching_stall(
     client_body: &mut h2::SendStream<Bytes>,
     data: Bytes,
     end: bool,
-    body_write: &UpstreamBodyWrite,
+    body_write: &UpstreamBodyWrite<'_>,
     // `Idle` borrows the downstream session mutably and is `Unpin`, so the loop
     // re-polls it by reference rather than moving it into a branch.
     mut stream_close: Option<Idle<'_>>,
@@ -533,7 +528,7 @@ where
         session: &mut Session,
         client_body: &mut h2::SendStream<bytes::Bytes>,
         ctx: &mut SV::CTX,
-        body_write: &UpstreamBodyWrite,
+        body_write: &UpstreamBodyWrite<'_>,
     ) -> Result<DownstreamRequestOutcome>
     where
         SV: ProxyHttp + Send + Sync,
@@ -570,7 +565,7 @@ where
         abandonment_response_policy: AbandonmentResponsePolicy,
         client_body: &mut h2::SendStream<bytes::Bytes>,
         ctx: &mut SV::CTX,
-        body_write: &UpstreamBodyWrite,
+        body_write: &UpstreamBodyWrite<'_>,
     ) -> Result<UpstreamBodyOutcome>
     where
         SV: ProxyHttp + Send + Sync,

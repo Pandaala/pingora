@@ -381,6 +381,8 @@ where
         // Shared signal so the upstream half can distinguish an expected task-pipe
         // closure (the downstream half finished and dropped rx) from an unexpected one.
         let pipe_state = Arc::new(AtomicU8::new(PipeState::Active as u8));
+        // Both pumps borrow this attempt-local latch until the join returns.
+        let header_only_complete = AtomicBool::new(false);
 
         /* read downstream body and upstream response at the same time */
 
@@ -400,10 +402,11 @@ where
                     eos_write_optional: false,
                     disposition: body_disposition,
                     upstream_response_ended: client_session.peer_end_stream(),
+                    header_only_complete: &header_only_complete,
                 },
                 &mut response_pipeline,
             ),
-            pipe_up_to_down_response(client_session, tx, pipe_state),
+            pipe_up_to_down_response(client_session, tx, pipe_state, &header_only_complete),
         )
         .await;
         self.cancel_response_head_hold(session, ctx, &mut response_pipeline);
@@ -722,7 +725,7 @@ where
             Box<dyn futures::Stream<Item = Result<Bytes>> + Unpin + Send + Sync + 'static>,
         >,
         pipe_state: Arc<AtomicU8>,
-        body_write: UpstreamBodyWrite,
+        body_write: UpstreamBodyWrite<'_>,
         response_pipeline: &mut ResponsePipelineState,
     ) -> Result<DownstreamRequestOutcome>
     where
@@ -1459,6 +1462,7 @@ pub(crate) async fn pipe_up_to_down_response(
     client: &mut Http2Session,
     tx: mpsc::Sender<HttpTask>,
     pipe_state: Arc<AtomicU8>,
+    header_only_complete: &AtomicBool,
 ) -> Result<()> {
     client
         .read_response_header()
@@ -1467,7 +1471,7 @@ pub(crate) async fn pipe_up_to_down_response(
 
     let resp_header = Box::new(client.response_header().expect("just read").clone());
 
-    match client.check_response_end_or_error() {
+    let header_only = match client.check_response_end_or_error() {
         Ok(eos) => {
             // XXX: the h2 crate won't check for content-length underflow
             // if a header frame with END_STREAM is sent without data frames
@@ -1497,6 +1501,7 @@ pub(crate) async fn pipe_up_to_down_response(
             tx.send(HttpTask::Header(resp_header, eos))
                 .await
                 .or_err(InternalError, "sending h2 headers to pipe")?;
+            eos
         }
         Err(e) => {
             // If upstream errored, then push error to downstream and then quit
@@ -1506,7 +1511,7 @@ pub(crate) async fn pipe_up_to_down_response(
             let _ = tx.send(HttpTask::Failed(e.into_up())).await;
             return Ok(());
         }
-    }
+    };
 
     // Read body from H2 upstream, racing each read against tx.closed().
     //
@@ -1621,6 +1626,11 @@ pub(crate) async fn pipe_up_to_down_response(
         return Ok(());
     }
     send_result.or_err(InternalError, "sending h2 done to pipe")?;
+    // Only this path validated the response and queued Done. Other Ok(())
+    // exits include Failed tasks and a closed pipe. Never publish raw HEADERS.
+    if header_only {
+        header_only_complete.store(true, Ordering::Release);
+    }
 
     Ok(())
 }
