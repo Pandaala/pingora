@@ -51,6 +51,49 @@ passed / 1 ignored. Formatting and diff-whitespace checks passed. An independent
 review first identified three remaining H1 modules of the same size class;
 those were extracted before the reviewer returned LGTM.
 
+## Duplicate proxy tests after upstream integration
+
+**0.9.1 review, task 05 (05-proxy-common-tests), resolved 2026-12-29.**
+At `9b60f941`, `proxy_common.rs` registered the upstream inline suite alongside
+two extracted suites. Both ran the same 16 cases. When reconciling these
+suites, compare fixtures, inputs, assertions, feature gates and ignore
+attributes before removing a duplicate. Keep the fork's independent cases
+and their helpers, including `request_with_headers` for H1 transfer coding and
+`h2_session` for all three H2 session tests.
+
+The exact `cargo test -p pingora-proxy --lib -- --list` difference follows.
+Every removed name below maps to `proxy_common::upstream_tests::<same name>`.
+No tests were added or renamed.
+
+Removed from `proxy_common::tests`:
+
+- `h2_upstream_can_retain_connection_nominated_fields`
+- `h2_upstream_rejects_excessive_unparseable_connection_nominations`
+- `h2_upstream_removes_connection_nominated_fields_by_default`
+- `h2_upstream_removes_nominations_after_connection_self_nomination`
+
+Removed from `proxy_common::terminal_body_dispatch_tests`:
+
+- `connection_nomination_allows_tchar_decorated_lookalike`
+- `connection_nomination_rejects_decorated_protected_header`
+- `connection_nomination_rejects_malformed_token`
+- `connection_nomination_rejects_protected_header`
+- `connection_nomination_rejects_pseudo_header`
+- `errored_is_terminal`
+- `lenient_connection_nomination_still_rejects_exact_protected`
+- `lenient_connection_nomination_tolerates_malformed_token`
+- `maybe_finished_false_is_noop`
+- `maybe_finished_true_noop_on_errored`
+- `normal_lifecycle`
+- `reset_noop_on_errored`
+
+Default and `upstream_modules` lists both went from 239 to 223 tests, with
+the same three ignored names. Both library runs passed 220 tests. All 39
+remaining `proxy_common::` cases passed, including 12 terminal dispatch tests.
+All 32 `test_terminal_body_dispatch` integration tests passed on macOS with
+a temporary test configuration binding outbound connections to `127.0.0.1`
+because the `127.0.0.2` alias was unavailable.
+
 ## Revisit trigger
 
 Revisit only if a future extraction changes test identity, feature gating,

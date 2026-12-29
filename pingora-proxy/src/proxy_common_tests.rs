@@ -159,60 +159,6 @@ async fn normal_completion_still_awaits_the_upstream_pump() {
     );
 }
 
-#[test]
-fn h2_upstream_removes_connection_nominated_fields_by_default() {
-    let mut request = request_with_headers(&[
-        ("Connection", "X-Private-Hop, HTTP2-Settings"),
-        ("X-Private-Hop", "secret"),
-        ("HTTP2-Settings", "settings"),
-        ("Proxy-Authorization", "secret"),
-        ("TE", "trailers"),
-        ("Trailer", "X-Trailer"),
-    ]);
-
-    sanitize_h2_upstream_request(&mut request, HttpUpstreamRequestPolicy::standard()).unwrap();
-
-    assert!(request.headers.get("x-private-hop").is_none());
-    assert!(request.headers.get("http2-settings").is_none());
-    assert!(request.headers.get("proxy-authorization").is_none());
-    assert!(request.headers.get("te").is_none());
-    assert!(request.headers.get("trailer").is_none());
-}
-
-#[test]
-fn h2_upstream_can_retain_connection_nominated_fields() {
-    let mut request =
-        request_with_headers(&[("Connection", "X-Private-Hop"), ("X-Private-Hop", "secret")]);
-    let mut policy = HttpUpstreamRequestPolicy::standard();
-    policy.strip_connection_nominated = false;
-
-    sanitize_h2_upstream_request(&mut request, policy).unwrap();
-
-    assert_eq!(request.headers["x-private-hop"], "secret");
-}
-
-#[test]
-fn h2_upstream_removes_nominations_after_connection_self_nomination() {
-    let mut request = request_with_headers(&[
-        ("Connection", "Connection, X-Private-Hop"),
-        ("X-Private-Hop", "secret"),
-    ]);
-
-    sanitize_h2_upstream_request(&mut request, HttpUpstreamRequestPolicy::standard()).unwrap();
-
-    assert!(request.headers.get("connection").is_none());
-    assert!(request.headers.get("x-private-hop").is_none());
-}
-
-#[test]
-fn h2_upstream_rejects_excessive_unparseable_connection_nominations() {
-    let mut request = request_with_headers(&[("Connection", "@, @, @, @, @, @, @, @, @, @")]);
-
-    assert!(
-        sanitize_h2_upstream_request(&mut request, HttpUpstreamRequestPolicy::standard()).is_err()
-    );
-}
-
 fn facts(
     is_upgrade_req: bool,
     is_connect: bool,
