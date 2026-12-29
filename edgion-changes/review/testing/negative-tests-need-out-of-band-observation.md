@@ -152,6 +152,56 @@ the Bodyless scenario's recorder changes. EOF/reset observations and the
 existing 300ms observation deadline remain separate from the byte count; this
 guard does not claim that bytes arriving outside that window are observed.
 
+## H1 same-batch sink termination
+
+Resolved fork test gap (0.9.1 task `03-sink-termination`, 2026-12-29).
+The [streaming contract](../../features/response-body-streaming.md#ordering-and-terminal-dispatch)
+discards tasks queued behind the terminating body. Repeating a TCP exchange
+cannot prove that those tasks entered the same batch.
+
+The old test sent 20 sequential GETs with one reqwest client. H1 can commit
+`Connection: keep-alive` before the body filter requests termination.
+`process_upstream_tasks` writes the selected tasks, then the H1 pump disables
+keepalive, finishes the body and returns `Terminate` without reusing the stream.
+The client can finish reading the chunked body and write its next GET on that
+connection before observing EOF.
+
+On an isolated `9fb6ca2`, a temporary reqwest write probe recorded connection
+IDs and the local endpoint and Connection header of each completed response.
+Five of 40 pooled runs reset on zero-based attempts 3, 7, 13, 15 and 16.
+Each failing write reused the immediately preceding ID after a complete
+`200` with `safe0` and keep-alive. Fresh clients failed in 0/40 runs.
+Full per-read logging changed timing and neither arm failed in 30 runs.
+These observations identify a follow-up send race in the recorded resets.
+They do not establish the cause of every historical `IncompleteMessage` or
+guarantee safe pooling by other clients.
+
+- `terminate_mid_batch_drops_only_the_leaked_tasks` now sends one ordinary
+  HTTP/1.1 GET on a fresh socket, reads through EOF with a deadline and
+  checks 200, chunked framing, exactly `safe0`, the final zero chunk and
+  no surplus. A reset, timeout or truncated body fails the test.
+- `proxy_h1::tests::h1_terminate_discards_queued_body_tasks` passes `safe0`
+  with three prequeued body tasks to one real `process_upstream_tasks` call.
+  The queue must go from nonempty to empty, the hook must run once and the
+  outcome must have `terminated` set and `source_done` clear. The duplex
+  reader checks the entire chunked body. In an isolated copy, skipping the
+  drain failed the queue assertion and forwarding discarded tasks failed
+  the wire assertion with `safe0LEAK1LEAK2LEAK3`. The control passed.
+
+With the same workspace lock (h2 0.4.19, reqwest 0.12.28) and
+`CARGO_PROFILE_TEST_DEBUG=0`, failures of the target case per run were
+
+| Revision | Focused | Full sink suite | Full suite, one thread |
+| --- | --- | --- | --- |
+| Original `9fb6ca2` | 1/3 | 3/3 | 0/3 |
+| Candidate on `63eafbc` | 0/40 | 0/3 | 0/3 |
+
+All six candidate suite runs passed all 72 cases. One original parallel
+run also failed `late_bodyless_status_drains_a_bodyful_origin_and_allows_reuse`
+on an empty response. That separate observation has no established link to
+sink termination. Revisit the guards if H1 termination starts allowing reuse,
+the writer changes framing or the pump changes its batch drain.
+
 ## Re-evaluation Triggers
 
 Re-open this decision only if:

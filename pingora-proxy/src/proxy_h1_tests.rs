@@ -23,7 +23,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::SystemTime;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct ResponseFilter101;
 
@@ -202,7 +202,7 @@ async fn run_terminating_batch(
     cache_enabled: bool,
 ) -> (bool, bool, bool, CachePhase, usize) {
     let proxy = HttpProxy::new(TerminateBodyFilter, Arc::new(ServerConf::default()));
-    let (mut session, _client) = response_body_session().await;
+    let (mut session, mut client) = response_body_session().await;
     if cache_enabled {
         session
             .cache
@@ -216,6 +216,10 @@ async fn run_terminating_batch(
     for task in trailing_tasks {
         tx.try_send(task).unwrap();
     }
+    assert!(
+        !rx.is_empty(),
+        "the terminating task needs queued successors"
+    );
 
     let mut ctx = 0;
     let mut serve_from_cache = ServeFromCache::new();
@@ -225,7 +229,7 @@ async fn run_terminating_batch(
         .process_upstream_tasks(
             &mut session,
             &mut ctx,
-            HttpTask::Body(Some(Bytes::from_static(b"body")), false),
+            HttpTask::Body(Some(Bytes::from_static(b"safe0")), false),
             &mut rx,
             &mut serve_from_cache,
             &mut response_state,
@@ -242,13 +246,34 @@ async fn run_terminating_batch(
         panic!("terminate test must not abandon the origin")
     };
 
-    (
+    assert!(rx.is_empty(), "one pump batch must drain all queued tasks");
+    let result = (
         source_done,
         terminated,
         response_pipeline.upstream_reusable,
         session.cache.phase(),
         ctx,
-    )
+    );
+    finish_terminated_response(&mut session).await;
+    drop(session);
+    let mut wire = String::new();
+    client.read_to_string(&mut wire).await.unwrap();
+    let (_, body) = wire.split_once("\r\n\r\n").expect("missing response head");
+    assert_eq!(body, "5\r\nsafe0\r\n0\r\n\r\n");
+    result
+}
+
+#[tokio::test]
+async fn h1_terminate_discards_queued_body_tasks() {
+    let trailing = [b"LEAK1", b"LEAK2", b"LEAK3"]
+        .into_iter()
+        .map(|chunk| HttpTask::Body(Some(Bytes::from_static(chunk)), false))
+        .collect();
+    let (source_done, terminated, _, _, filter_calls) =
+        run_terminating_batch(trailing, false).await;
+    assert!(!source_done);
+    assert!(terminated);
+    assert_eq!(filter_calls, 1, "only safe0 may reach the body filter");
 }
 
 #[tokio::test]
@@ -569,8 +594,6 @@ impl ProxyHttp for TrailerTimeoutProxy {
 }
 
 async fn run_trailer_timeout_pump(queued: bool, drain: bool) {
-    use tokio::io::AsyncReadExt;
-
     let proxy = HttpProxy::new(TrailerTimeoutProxy, Arc::new(ServerConf::default()));
     let (mut client, downstream) = tokio::io::duplex(1024);
     client

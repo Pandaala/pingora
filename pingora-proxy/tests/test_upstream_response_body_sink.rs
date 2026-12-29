@@ -112,15 +112,8 @@ const SUPPRESSION_BATCH_HEADER: (&str, &str) = ("x-suppression-batch-chunks", "1
 /// calls `sink.terminate()`.
 const SAME_BATCH_FIRST_CHUNK: &[u8] = b"safe0";
 
-/// The three chunks `serve_same_batch_chunks` sends immediately after
-/// `SAME_BATCH_FIRST_CHUNK`, with no delay at all, so pingora's upstream
-/// reader can parse and enqueue all four as one burst and the pump's own
-/// greedy `now_or_never()` drain (in the `task = rx.recv()` arm) has a
-/// realistic chance to pull all four into the *same* `tasks` batch before
-/// the filter ever runs on any of them -- unlike `TERMINATE_LEAKED_CHUNK`,
-/// which is deliberately delayed to land in a separate batch instead. These
-/// three must never reach the client: they are upstream data pulled into the
-/// same batch as, but filtered *after*, the task that called `terminate()`.
+/// Sent in the same burst as the first chunk. None may reach the client,
+/// regardless of how the pump batches them.
 const SAME_BATCH_LEAK_CHUNKS: [&[u8]; 3] = [b"LEAK1", b"LEAK2", b"LEAK3"];
 
 /// Sent by `terminate_flushes_a_content_length_framed_body` to opt into
@@ -324,17 +317,8 @@ async fn serve_two_delayed_chunks(stream: &mut TcpStream) -> std::io::Result<()>
     stream.write_all(b"0\r\n\r\n").await
 }
 
-/// Answers with `SAME_BATCH_FIRST_CHUNK` followed immediately (no delay
-/// anywhere in this function) by each of `SAME_BATCH_LEAK_CHUNKS`, all
-/// chunk-transfer-encoded. See `SAME_BATCH_LEAK_CHUNKS`'s doc comment for why
-/// the absence of a delay matters here, unlike `serve_two_delayed_chunks`.
+/// A single write creates a burst but cannot guarantee a single pump batch.
 async fn serve_same_batch_chunks(stream: &mut TcpStream) -> std::io::Result<()> {
-    // Built into one buffer and sent with a single `write_all` call
-    // (unlike `write_chunk`'s three separate ones) so the whole response
-    // -- headers and all four chunks -- has the best chance of landing in
-    // one TCP segment, and so pingora's upstream reader has the best chance
-    // of parsing and enqueueing all four `HttpTask`s before yielding back to
-    // the executor. See `SAME_BATCH_LEAK_CHUNKS`'s doc comment.
     let mut buf = Vec::new();
     buf.extend_from_slice(
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n",
@@ -4638,69 +4622,34 @@ async fn terminate_under_cache_streaming_readback_fails_closed() {
     assert_eq!(second_body, "hel[cut]LEAKED_POST_TERMINATE_BYTES");
 }
 
-// The non-cached analog of the Critical `terminate_under_cache_streaming_readback_fails_closed`
-// exercises, but for the pump's *own* per-batch task loop rather than the
-// cache readback: `serve_same_batch_chunks` sends `SAME_BATCH_FIRST_CHUNK`
-// immediately followed by `SAME_BATCH_LEAK_CHUNKS`, all without any delay,
-// so pingora's upstream reader can enqueue all four before the pump's greedy
-// `now_or_never()` drain (in the `task = rx.recv()` arm) ever runs -- landing
-// all four in one `tasks` batch. The filter terminates on the first one; the
-// other three are upstream data that arrived (or was pulled) *after* that
-// decision and must never reach the client, even though they are in the same
-// batch as -- and would, pre-fix, be written downstream in the same
-// `write_response_tasks` call as -- the task that terminated.
-//
-// This is deliberately the mirror image of
-// `terminate_after_commit_ends_the_body_cleanly`: that test forces the
-// leaked chunk into a *separate* batch (via a real delay) and would not have
-// caught this defect, because the fix for it (returning `Terminate` right
-// after the batch write) never got a chance to matter -- the leaked chunk
-// was already sitting in `filtered_tasks`, written in the very call the fix
-// reacts to, before the fix's own check ever runs.
-//
-// Whether tasks 2..N actually land in the same batch as the terminating
-// task is not something this black-box test can force or directly observe:
-// it comes down to a race between the origin's single `write_all` and the
-// pump's own `now_or_never()` drain (see `serve_same_batch_chunks`'s doc
-// comment), decided by OS/scheduler timing this test does not control. It
-// was measured 35/35 on the development machine across two separate
-// verification runs (see the round-2 fix report), but that is evidence for
-// one machine's scheduler, not a portability guarantee -- and critically,
-// this test *cannot fail* on a run where the race goes the other way: it
-// would just silently duplicate `terminate_after_commit_ends_the_body_cleanly`
-// while reporting green, covering nothing extra. There is no way to observe
-// the batch composition from outside the pump without either a source
-// change (out of scope for this fix) or a flaky timing-based assertion on
-// wall-clock duration (worse than what this does instead): repeat the
-// request enough times that, even on a scheduler far less favorable than
-// the development machine's, at least one iteration is overwhelmingly
-// likely to land multiple tasks in one batch -- and since every iteration
-// runs the identical assertion, any single one of them catching a
-// regression fails the whole test.
+// Termination closes H1 after the response headers may already have advertised
+// keep-alive. Read one exchange through EOF so a pooled follow-up cannot race
+// that close. h1_terminate_discards_queued_body_tasks pins the batch boundary.
 #[tokio::test]
 async fn terminate_mid_batch_drops_only_the_leaked_tasks() {
     let harness = init();
-    let client = reqwest::Client::new();
-    for attempt in 0..20 {
-        let res = client
-            .get(format!("{}/terminate_same_batch", harness.base_url()))
-            .header(SAME_BATCH_HEADER.0, SAME_BATCH_HEADER.1)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            res.status(),
-            reqwest::StatusCode::OK,
-            "status cannot change after commit (attempt {attempt})"
-        );
-        let body = res.text().await.unwrap();
-        assert_eq!(
-            body, "safe0",
-            "the client must see only the task that called terminate() -- any of \
-             LEAK1/LEAK2/LEAK3 here means later tasks in the same drained batch still reached \
-             the client (attempt {attempt})"
-        );
-    }
+    let mut io = TcpStream::connect(("127.0.0.1", harness.proxy_port))
+        .await
+        .unwrap();
+    let request = format!(
+        "GET /terminate_same_batch HTTP/1.1\r\nHost: localhost\r\n{}: {}\r\n\r\n",
+        SAME_BATCH_HEADER.0, SAME_BATCH_HEADER.1
+    );
+    io.write_all(request.as_bytes()).await.unwrap();
+
+    let mut wire = String::new();
+    tokio::time::timeout(Duration::from_secs(3), io.read_to_string(&mut wire))
+        .await
+        .expect("termination must close the downstream connection")
+        .unwrap();
+    let (head, body) = wire.split_once("\r\n\r\n").expect("missing response head");
+    assert!(head.starts_with("HTTP/1.1 200 "), "{wire:?}");
+    assert!(
+        head.lines()
+            .any(|line| line.eq_ignore_ascii_case("transfer-encoding: chunked")),
+        "{wire:?}"
+    );
+    assert_eq!(body, "5\r\nsafe0\r\n0\r\n\r\n", "{wire:?}");
 }
 
 // Exercises `terminate()` under `Content-Length` framing end to end: every
