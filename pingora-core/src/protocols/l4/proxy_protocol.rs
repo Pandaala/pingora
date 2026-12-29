@@ -146,7 +146,7 @@ pub trait ProxyProtocolTrust: std::fmt::Debug + Send + Sync {
 ///
 /// A stream that ends before 12 bytes arrive is reported as "no header" rather
 /// than an error, and the bytes it did send stay readable.
-pub(crate) async fn peek_is_proxy_header(stream: &mut Stream) -> Result<bool> {
+async fn peek_is_proxy_header(stream: &mut Stream) -> Result<bool> {
     let mut sig = [0u8; 12];
     match stream.try_peek(&mut sig).await {
         Ok(true) => Ok(sig == V2_SIGNATURE || sig.starts_with(b"PROXY ")),
@@ -439,7 +439,7 @@ pub(crate) async fn apply(
 ///
 /// Everything downstream that reads addresses through the socket digest
 /// (HTTP sessions, logging, ACLs) then sees the real client address.
-pub(crate) async fn apply_proxy_protocol(stream: &mut Stream) -> Result<()> {
+async fn apply_proxy_protocol(stream: &mut Stream) -> Result<()> {
     // Capture the transport peer from the current digest before it is replaced.
     // It was filled eagerly at accept time (so this costs no `getpeername`) and
     // nothing has overridden `peer_addr` yet at this point. Priming the new

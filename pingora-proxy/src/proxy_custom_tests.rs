@@ -36,7 +36,7 @@ impl ProxyHttp for TestProxy {
         _session: &mut Session,
         _ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
-        unreachable!("test calls custom_response_filter directly")
+        unreachable!("test calls the response pipeline directly")
     }
 }
 

@@ -20,6 +20,22 @@ use crate::request_relay::{
     safe_disposition, safe_upstream_disposition, violates_bodyless_contract, DispositionFacts,
 };
 use crate::UpstreamRequestBodyDisposition;
+use pingora_core::modules::http::HttpModules;
+use pingora_core::protocols::http::v2::server::{handshake, HttpSession as SessionV2};
+use pingora_core::protocols::http::ServerSession;
+use pingora_core::protocols::Digest;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+fn h2_session(session: SessionV2) -> Session {
+    Session::new(
+        ServerSession::new_http2(session),
+        &HttpModules::new(),
+        #[cfg(feature = "upstream_modules")]
+        &HttpModules::new(),
+        Arc::new(AtomicBool::new(false)),
+    )
+}
 
 fn request_with_headers(headers: &[(&str, &str)]) -> RequestHeader {
     let mut request = RequestHeader::build("GET", b"/", Some(headers.len())).unwrap();
@@ -76,10 +92,7 @@ fn h1_transfer_encoding_forwardability_is_exactly_one_chunked_field() {
 
 #[tokio::test]
 async fn origin_abandonment_drops_a_pending_upstream_pump_immediately() {
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     struct DropProbe(Arc<AtomicBool>);
@@ -305,13 +318,6 @@ fn safe_disposition_named_rows() {
 /// snapshot; supported h2 also preserves a same-batch received END_STREAM.
 #[tokio::test]
 async fn collect_survives_a_client_reset_after_a_bodyless_request() {
-    use pingora_core::modules::http::HttpModules;
-    use pingora_core::protocols::http::v2::server::{handshake, HttpSession as SessionV2};
-    use pingora_core::protocols::http::ServerSession;
-    use pingora_core::protocols::Digest;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
     let (client_io, server_io) = tokio::io::duplex(65536);
     let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
 
@@ -371,12 +377,7 @@ async fn collect_survives_a_client_reset_after_a_bodyless_request() {
         "the probe stream proves the reset has been processed"
     );
 
-    let modules = HttpModules::new();
-    let mut session = Session::new(
-        Box::new(ServerSession::new_http2(poisoned)),
-        &modules,
-        Arc::new(AtomicBool::new(false)),
-    );
+    let mut session = h2_session(poisoned);
 
     let upstream_request = RequestHeader::build("GET", b"/", None).unwrap();
     let facts = DispositionFacts::collect(&mut session, &upstream_request);
@@ -411,13 +412,6 @@ async fn collect_survives_a_client_reset_after_a_bodyless_request() {
 /// let through.
 #[tokio::test]
 async fn safe_upstream_disposition_short_circuits_ordinary_only() {
-    use pingora_core::modules::http::HttpModules;
-    use pingora_core::protocols::http::v2::server::{handshake, HttpSession as SessionV2};
-    use pingora_core::protocols::http::ServerSession;
-    use pingora_core::protocols::Digest;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
     let (client_io, server_io) = tokio::io::duplex(65536);
     let client = tokio::spawn(async move {
         let (h2, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -446,12 +440,7 @@ async fn safe_upstream_disposition_short_circuits_ordinary_only() {
         panic!("the request stream was unexpectedly rejected");
     };
 
-    let modules = HttpModules::new();
-    let mut session = Session::new(
-        Box::new(ServerSession::new_http2(session_v2)),
-        &modules,
-        Arc::new(AtomicBool::new(false)),
-    );
+    let mut session = h2_session(session_v2);
 
     let upstream_request = RequestHeader::build("GET", b"/", None).unwrap();
 
@@ -498,13 +487,6 @@ async fn safe_upstream_disposition_short_circuits_ordinary_only() {
 /// `is_body_done()` was tightened.
 #[tokio::test]
 async fn no_downstream_body_to_read_covers_a_declared_empty_body() {
-    use pingora_core::modules::http::HttpModules;
-    use pingora_core::protocols::http::v2::server::{handshake, HttpSession as SessionV2};
-    use pingora_core::protocols::http::ServerSession;
-    use pingora_core::protocols::Digest;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
     let (client_io, server_io) = tokio::io::duplex(65536);
     let client = tokio::spawn(async move {
         let (h2, connection) = h2::client::handshake(client_io).await.unwrap();
@@ -532,12 +514,7 @@ async fn no_downstream_body_to_read_covers_a_declared_empty_body() {
         panic!("the request stream was unexpectedly rejected");
     };
 
-    let modules = HttpModules::new();
-    let mut session = Session::new(
-        Box::new(ServerSession::new_http2(session_v2)),
-        &modules,
-        Arc::new(AtomicBool::new(false)),
-    );
+    let mut session = h2_session(session_v2);
 
     assert!(
         session.as_mut().is_body_empty(),

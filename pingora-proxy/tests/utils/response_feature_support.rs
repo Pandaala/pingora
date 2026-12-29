@@ -42,7 +42,6 @@ pub(super) struct HttpResponseFeatureState {
 pub(super) struct CacheResponseFeatureState {
     conn_reused: bool,
     upstream_client_addr: Option<SocketAddr>,
-    upstream_server_addr: Option<SocketAddr>,
     withheld_body: Vec<u8>,
 }
 
@@ -397,22 +396,6 @@ pub(super) async fn cache_upstream_response_body_filter(
     Ok(None)
 }
 
-pub(super) async fn cache_upstream_response_body_filter_event(
-    session: &mut Session,
-    body: &mut Option<Bytes>,
-    event: UpstreamResponseBodyEvent,
-    sink: &mut ResponseBodySink,
-    state: &mut CacheResponseFeatureState,
-) -> Result<Option<Duration>> {
-    let end_of_stream = !matches!(
-        event,
-        UpstreamResponseBodyEvent::Data {
-            end_of_stream: false
-        }
-    );
-    cache_upstream_response_body_filter(session, body, end_of_stream, sink, state).await
-}
-
 pub(super) fn add_cache_connection_observation_headers(
     response: &mut ResponseHeader,
     state: &CacheResponseFeatureState,
@@ -424,13 +407,6 @@ pub(super) fn add_cache_connection_observation_headers(
         "x-upstream-client-addr",
         state
             .upstream_client_addr
-            .as_ref()
-            .map_or_else(|| "unset".into(), |addr| addr.to_string()),
-    )?;
-    response.insert_header(
-        "x-upstream-server-addr",
-        state
-            .upstream_server_addr
             .as_ref()
             .map_or_else(|| "unset".into(), |addr| addr.to_string()),
     )?;
@@ -449,7 +425,6 @@ pub(super) fn record_cache_upstream_connection(
         .as_ref()
         .expect("socket digest should be set for HTTP sessions");
     state.upstream_client_addr = socket_digest.local_addr().cloned();
-    state.upstream_server_addr = socket_digest.peer_addr().cloned();
     Ok(())
 }
 

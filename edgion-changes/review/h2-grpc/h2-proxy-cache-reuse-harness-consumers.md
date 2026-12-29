@@ -201,9 +201,9 @@ Re-open this decision only if:
 - Harness under test: `pingora-proxy/tests/utils/server_utils.rs` —
   `cache_entry_state` / `CacheEntryState`, `x-h2-stream-window-size`,
   `x-h2-connection-window-size`, `x-test-local-response-body-failure`, and the
-  `CacheCTX` upstream socket fields surfaced as `x-conn-reuse` /
-  `x-upstream-client-addr` / `x-upstream-server-addr`. All four additions named
-  in H2-012's evidence section now have callers.
+  cache proxy's `x-conn-reuse` and `x-upstream-client-addr` observations.
+  The 0.9.1 cleanup removed the unused `x-upstream-server-addr` from this
+  fixture. The HTTP proxy still emits it for `test_basic`.
 - Contracts this target guards end to end:
   [h2-goaway-persistent-ceiling-fail-closed.md](h2-goaway-persistent-ceiling-fail-closed.md) (H2-005),
   [h2-writer-capacity-stall-after-response.md](h2-writer-capacity-stall-after-response.md) (H2-007),

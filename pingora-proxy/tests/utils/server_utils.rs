@@ -432,24 +432,6 @@ impl ProxyHttp for ExampleProxyHttp {
         Ok(())
     }
 
-    async fn upstream_response_body_filter(
-        &self,
-        session: &mut Session,
-        body: &mut Option<Bytes>,
-        end_of_stream: bool,
-        sink: &mut ResponseBodySink,
-        ctx: &mut Self::CTX,
-    ) -> Result<Option<Duration>> {
-        response_feature_support::http_upstream_response_body_filter(
-            session,
-            body,
-            end_of_stream,
-            sink,
-            &mut ctx.response_features,
-        )
-        .await
-    }
-
     async fn upstream_response_body_filter_event(
         &self,
         session: &mut Session,
@@ -1027,24 +1009,6 @@ impl ProxyHttp for ExampleProxyCache {
             body,
             end_of_stream,
             _sink,
-            &mut ctx.response_features,
-        )
-        .await
-    }
-
-    async fn upstream_response_body_filter_event(
-        &self,
-        session: &mut Session,
-        body: &mut Option<Bytes>,
-        event: UpstreamResponseBodyEvent,
-        sink: &mut ResponseBodySink,
-        ctx: &mut Self::CTX,
-    ) -> Result<Option<Duration>> {
-        response_feature_support::cache_upstream_response_body_filter_event(
-            session,
-            body,
-            event,
-            sink,
             &mut ctx.response_features,
         )
         .await

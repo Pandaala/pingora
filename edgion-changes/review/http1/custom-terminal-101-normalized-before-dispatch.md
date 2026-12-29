@@ -114,5 +114,5 @@ thread in `buffer_body_data`.
   the deep review of `h2-trailer-eos-bypasses-response-body-filter`.
 - `pingora-proxy/src/proxy_custom.rs` — `custom_pipe_up_to_down_response`.
 - `pingora-proxy/src/response_terminal.rs` — `TerminalBodyDispatch`.
-- [bodyless-header-eos-terminal-body-hook.md](../../../../Edgion/skills/04-review/http1/bodyless-header-eos-terminal-body-hook.md) —
+- [bodyless-header-eos-terminal-body-hook.md](../../../../Edgion/skills/04-review/http1/regression-guards/bodyless-header-eos-terminal-body-hook.md) —
   the parent contract for terminal Header-EOS dispatch.

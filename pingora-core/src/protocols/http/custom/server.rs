@@ -313,10 +313,6 @@ impl Session for () {
         unreachable!("server session: enable_retry_bufferings")
     }
 
-    fn retry_buffering_supported(&self) -> bool {
-        false
-    }
-
     fn retry_buffer_truncated(&self) -> bool {
         unreachable!("server session: retry_buffer_truncated")
     }

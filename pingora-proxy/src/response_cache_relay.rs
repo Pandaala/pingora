@@ -16,8 +16,7 @@ use crate::proxy_cache::ServeFromCache;
 use crate::{HttpProxy, ProxyHttp, ResponseBodySink, Session};
 use bytes::Bytes;
 use log::warn;
-#[allow(unused_imports)]
-use pingora_cache::{CachePhase, HttpCache, NoCacheReason, RespCacheable};
+use pingora_cache::{CachePhase, NoCacheReason, RespCacheable};
 use pingora_core::connectors::http::custom;
 use pingora_core::protocols::http::HttpTask;
 use pingora_error::Result;
@@ -57,19 +56,14 @@ where
     }
 
     /// Feed `task` and everything the upstream body filter queued in `sink`
-    /// (via [`ResponseBodySink::push`]) to the cache, in the same order
-    /// [`super::proxy_h1::HttpProxy::h1_response_filter`] (and its h2/custom
-    /// siblings) hand them to the downstream writer -- see
-    /// `drain_emitted_chunks` below for that side.
+    /// (via [`ResponseBodySink::push`]) to the cache in the same order as
+    /// [`drain_emitted_chunks`] prepares them for the downstream writer.
     ///
     /// `task`'s own end-of-stream flag is migrated onto the LAST queued
     /// chunk instead of staying on `task`, whenever there is at least one
     /// queued chunk. Caching `task` unmodified AND every emitted chunk would
-    /// tell the cache the response ended twice: [`HttpCache::miss_handler`]
-    /// (see its `// this will panic ... should be impossible in real world`
-    /// comment above) takes the [`pingora_cache::MissHandler`] the first
-    /// time it sees `end_stream`, and the very next `Body` write after that
-    /// unwraps `None` and panics. A `Body(Some(data), true)` /
+    /// finish the cache miss before the remaining writes, leaving them
+    /// without a [`pingora_cache::MissHandler`]. A `Body(Some(data), true)` /
     /// `UpgradedBody(Some(data), true)` keeps `data` but drops its own
     /// end-of-stream flag; a bare `Body(None, true)` / `UpgradedBody(None,
     /// true)` end marker carries no payload of its own and is skipped

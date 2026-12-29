@@ -1130,7 +1130,7 @@ async fn read_custom_response<S: CustomSession>(
                 // clean EOF reports the entire response as `Header(101, true)`.
                 // Downstream, `Header(_, true)` means "terminal header": a
                 // final response with an empty body, served by the
-                // `terminal_header` branch of `custom_response_filter`. A `101`
+                // `terminal_header` branch of the shared pipeline. A `101`
                 // can never take that branch -- it is informational by status,
                 // and writing it switches the H1 downstream session into raw
                 // upgraded mode, where that branch's plain-body framing is

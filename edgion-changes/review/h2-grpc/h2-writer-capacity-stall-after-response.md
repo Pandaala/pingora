@@ -161,8 +161,8 @@ Re-open this decision only if:
   bounded-completion and truncated-response-still-fails contracts.
 - `edgion-changes/features/h2-end-stream.md` — "Request-body writes".
 - Related: [h2-local-reset-invalidates-shared-evidence.md](h2-local-reset-invalidates-shared-evidence.md),
-  [abandoned-request-body-terminal-event.md](../../../../Edgion/skills/04-review/h2-grpc/abandoned-request-body-terminal-event.md),
-  [timeout-honored.md](../../../../Edgion/skills/04-review/h2-grpc/timeout-honored.md).
+  [abandoned-request-body-terminal-event.md](../../../../Edgion/skills/04-review/h2-grpc/regression-guards/abandoned-request-body-terminal-event.md),
+  [timeout-honored.md](../../../../Edgion/skills/04-review/h2-grpc/regression-guards/timeout-honored.md).
 
 ## H1 downstream close follow-up (2026-10-08)
 

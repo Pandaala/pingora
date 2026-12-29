@@ -1347,8 +1347,6 @@ pub fn expect_ok<T>(result: std::result::Result<T, String>) -> T {
 /// [`Self::expect_unused`].
 pub struct ExercisedUpstream {
     port: u16,
-    /// How many requests the script has served, i.e. the script cursor.
-    requests: Arc<AtomicUsize>,
     rec: Recorder,
     skipped: Cell<bool>,
 }
@@ -1360,11 +1358,6 @@ impl ExercisedUpstream {
 
     pub fn rec(&self) -> &Recorder {
         &self.rec
-    }
-
-    #[allow(dead_code)]
-    pub fn requests(&self) -> usize {
-        self.requests.load(Ordering::SeqCst)
     }
 
     /// This upstream is expected never to be reached; suppress the vacuity
@@ -1586,7 +1579,6 @@ pub fn spawn_scripted_h2_upstream_with_window(
     initial_window: u32,
 ) -> ExercisedUpstream {
     let counter = Arc::new(AtomicUsize::new(0));
-    let counter_ret = counter.clone();
     let rec = Recorder::new();
     let rec_ret = rec.clone();
     let listener = RT.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
@@ -1820,7 +1812,6 @@ pub fn spawn_scripted_h2_upstream_with_window(
     });
     ExercisedUpstream {
         port,
-        requests: counter_ret,
         rec: rec_ret,
         skipped: Cell::new(false),
     }
@@ -1893,7 +1884,6 @@ pub enum UpstreamStep {
 /// `script[k]`, then the behavior in the script entry runs.
 pub fn spawn_scripted_upstream(script: Vec<UpstreamStep>) -> ExercisedUpstream {
     let counter = Arc::new(AtomicUsize::new(0));
-    let counter_ret = counter.clone();
     let rec = Recorder::new();
     let rec_ret = rec.clone();
     let listener = RT.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
@@ -1918,7 +1908,6 @@ pub fn spawn_scripted_upstream(script: Vec<UpstreamStep>) -> ExercisedUpstream {
     });
     ExercisedUpstream {
         port,
-        requests: counter_ret,
         rec: rec_ret,
         skipped: Cell::new(false),
     }

@@ -353,10 +353,7 @@ where
 
         downstream_result = &mut downstream => {
             match downstream_result {
-                Ok(DownstreamRequestOutcome::Terminate) => {
-                    DuplexPumpOutcome::ApplicationTerminate { upstream: None }
-                }
-                Ok(DownstreamRequestOutcome::AbortSelectedResponse) => {
+                Ok(DownstreamRequestOutcome::Terminate | DownstreamRequestOutcome::AbortSelectedResponse) => {
                     DuplexPumpOutcome::ApplicationTerminate { upstream: None }
                 }
                 Ok(DownstreamRequestOutcome::Complete(downstream_can_reuse)) => {
@@ -379,12 +376,7 @@ where
         upstream_result = &mut upstream => {
             match upstream_result {
                 Ok(upstream) => match downstream.await {
-                    Ok(DownstreamRequestOutcome::Terminate) => {
-                        DuplexPumpOutcome::ApplicationTerminate {
-                            upstream: Some(upstream),
-                        }
-                    }
-                    Ok(DownstreamRequestOutcome::AbortSelectedResponse) => {
+                    Ok(DownstreamRequestOutcome::Terminate | DownstreamRequestOutcome::AbortSelectedResponse) => {
                         DuplexPumpOutcome::ApplicationTerminate {
                             upstream: Some(upstream),
                         }

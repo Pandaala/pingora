@@ -144,7 +144,7 @@ Re-open this decision only if:
 - Fork-side state: `edgion-changes/verification/test-matrix.md` (manual
   verification matrix), `.github/workflows/build.yml` (toolchain matrix,
   no `h2` dependency legs), `edgion-changes/pending-issues/h2-trailer-validation.md`.
-- Related: [pingora-fork-branch-lock-policy.md](../../../../Edgion/skills/04-review/supply-chain/pingora-fork-branch-lock-policy.md)
+- Related: [pingora-fork-branch-lock-policy.md](../../../../Edgion/skills/04-review/supply-chain/mandatory-design/pingora-fork-branch-lock-policy.md)
   — how the fork family is pinned and why `--locked` builds are the existing
   reproducibility guarantee.
 - Sibling H2 fixes whose contracts this job would have guarded:

@@ -117,7 +117,7 @@ Re-open only if:
   `proxy_common_terminal_body_dispatch_tests.rs` / `proxy_cache.rs`.
 - Prior instance of the same class: commit `83f3912`
   (`terminal_upstream_body_filter` for `Header(_, true)`).
-- Related: [abandoned-request-body-terminal-event.md](../../../../Edgion/skills/04-review/h2-grpc/abandoned-request-body-terminal-event.md)
+- Related: [abandoned-request-body-terminal-event.md](../../../../Edgion/skills/04-review/h2-grpc/regression-guards/abandoned-request-body-terminal-event.md)
   — the request-side analogue of "terminal event must be distinguishable".
 - Adjacent downstream issue: see [downstream terminal observation](#downstream-terminal-observation).
 

@@ -170,4 +170,4 @@ Re-open this decision only if:
 - Harness probe: `pingora-proxy/tests/utils/server_utils.rs`
   (`EOS_PROBES`, `take_eos_dispatches`, `record_eos_dispatch`).
 - Parent finding: [../h2-grpc/trailer-done-terminal-body-dispatch.md](../h2-grpc/trailer-done-terminal-body-dispatch.md)
-- Sibling rule: [ai-tests-must-discriminate-the-claimed-boundary.md](../../../../Edgion/skills/04-review/testing/ai-tests-must-discriminate-the-claimed-boundary.md)
+- Sibling rule: [ai-tests-must-discriminate-the-claimed-boundary.md](../../../../Edgion/skills/04-review/testing/regression-guards/ai-tests-must-discriminate-the-claimed-boundary.md)

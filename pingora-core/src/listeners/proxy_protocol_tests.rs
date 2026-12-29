@@ -51,13 +51,7 @@ async fn test_listen_tcp_proxy_protocol_v2() {
         assert_eq!(&buf, b"hello");
     });
     let mut client = TcpStream::connect(addr).await.unwrap();
-    let mut header: Vec<u8> = vec![
-        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, // sig
-        0x21, // v2, PROXY
-        0x11, // INET, STREAM
-        0x00, 0x0C, // len 12
-    ];
-    header.extend_from_slice(&[192, 168, 0, 1, 10, 0, 0, 2, 0xdc, 0x04, 0x01, 0xbb]);
+    let mut header = v2_inet_header();
     header.extend_from_slice(b"hello");
     client.write_all(&header).await.unwrap();
     server.await.unwrap();
@@ -226,11 +220,7 @@ async fn test_listen_tls_proxy_protocol_runs_before_tls() {
         let err = stream.handshake().await.unwrap_err();
         assert_eq!(err.etype(), &ErrorType::HandshakeError);
     });
-    let mut header: Vec<u8> = vec![
-        0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x21, 0x11,
-        0x00, 0x0C,
-    ];
-    header.extend_from_slice(&[192, 168, 0, 1, 10, 0, 0, 2, 0xdc, 0x04, 0x01, 0xbb]);
+    let mut header = v2_inet_header();
     header.extend_from_slice(b"not a client hello");
     let mut client = TcpStream::connect(addr).await.unwrap();
     client.write_all(&header).await.unwrap();
@@ -310,11 +300,7 @@ async fn test_listen_tls_proxy_protocol_delivers_data_and_addresses() {
 #[derive(Debug)]
 struct TrustNobody;
 
-impl ProxyProtocolTrust for TrustNobody {
-    fn is_trusted(&self, _addr: &std::net::SocketAddr) -> bool {
-        false
-    }
-}
+impl ProxyProtocolTrust for TrustNobody {}
 
 #[derive(Debug)]
 struct TrustLoopback;

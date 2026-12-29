@@ -13,6 +13,11 @@ next action, and closure evidence.
 | [Non-streaming cache trailer completion](non-streaming-cache-trailer-completion.md) | Open | Fork | Discovered while closing [trailer filter parity](../review/response-trailer-filter-error-parity.md) |
 | [Custom conditional-filter gate](custom-conditional-filter-gate.md) | Open investigation | Fork custom response pump | Preserved explicitly by the shared response pipeline |
 
+## 0.9.1 差异审查
+
+[逐项任务与验证记录](../../tasts/todo/README.md)覆盖 H2 早响应、测试兼容性和合并减量。
+该批新增任务在各自的任务卡维护状态，已存在的请求体重放任务仍以原记录为准。
+
 ## 与官方 main 的重叠项
 
 2026-11-21 对照官方 `3f87e92`、本地 `edgion_v0.9.1` 的 `e5f4287` 及当时暂存的连接准入改动。工作分支为 `edgion_v0.9.1_main`。

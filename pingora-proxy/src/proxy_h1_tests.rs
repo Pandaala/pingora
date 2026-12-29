@@ -89,7 +89,7 @@ impl ProxyHttp for ResponseFilter101 {
         _session: &mut Session,
         _ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
-        unreachable!("test calls h1_response_filter directly")
+        unreachable!("test calls the response pipeline directly")
     }
 
     async fn response_filter(
