@@ -533,9 +533,6 @@ impl std::ops::DerefMut for H2Accept {
     }
 }
 
-#[cfg(test)]
-use self::invalid_request_authority as authority_host_mismatch;
-
 fn account_malformed_stream(malformed_streams: &mut usize) -> Result<()> {
     *malformed_streams += 1;
     if *malformed_streams >= MAX_MALFORMED_STREAMS_PER_CONN {

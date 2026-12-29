@@ -101,9 +101,40 @@ is a workflow change, which H2-009 placed outside this workflow's scope.
   `assert_clean_empty_trailers` are shared by the surrounding tests that assert
   genuine Pingora contracts; widening either would weaken all of them.
 
+## Server request rejection across h2 versions
+
+The 0.9.1 review (`02-h2-server-tests`) found two stale fork tests in
+`server::replay_test`. With conflicting Content-Length fields (5 and 6)
+and five payload bytes, h2 0.4.19 passes the request to Pingora, while
+0.4.20 resets the stream during header decoding. In the latter case
+`conn.accept()` can return `None` after the client closes. Only a stream
+that reaches Pingora's checks can increment `malformed_streams`.
+
+Keep the upstream 0.9.1 tests in `pingora-core/src/protocols/http/v2/server.rs`:
+
+- `test_req_conflicting_content_length_rejected` requires a client-side
+  `PROTOCOL_ERROR`, no application session and connection exit after the
+  client closes. Do not require `Some(H2Accept::Rejected)` specifically.
+- `test_req_duplicate_host_exhausts_malformed_stream_budget` uses duplicate
+  Host fields to reach Pingora's authority check, requiring the last budget
+  increment and an `H2Error`. Revisit this input if the codec starts rejecting
+  duplicate Host fields before delivery.
+
+Keep the fork's CL0 and empty DATA tests despite matching names. They also
+check the initial HEADERS end-stream flag and distinguish an empty terminal
+chunk from a reset. See [private test organization](../test-module-extraction.md).
+
+Verification (2026-12-29): before cleanup, the default H2 server suite passed
+54/54 with h2 0.4.19 and 52/54 with 0.4.20. After cleanup both passed 43/43
+with zero ignored. The list lost only the eleven default-enabled copies.
+The twelfth copy and its retained counterpart both require `patched_http1`.
+That configuration was checked statically (57 to 45 tests). Before and after
+cleanup, stock httparse 1.10.1 lacked `Request::parse_unchecked` in the H1
+build, preventing a runtime check with that feature.
+
 ## Re-evaluation triggers
 
-Re-open this decision only if:
+Re-open the client trailer baseline decision only if:
 
 - Upstream `h2` ships decoder-level rejection of trailer pseudo-headers, at
   which point the reported `Rejected` outcome should drive re-opening H2-001
