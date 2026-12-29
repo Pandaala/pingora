@@ -91,6 +91,29 @@ available" and falls through to `new_http_session()`. The refused connection is
 also evicted as a side effect, because `InUsePool::get()` pops before the filter
 runs. No error reaches the proxy and no request is failed by this change.
 
+## Certificate rejection before dispatch
+
+In the gw-infra2-01 follow-up (`backend-san-h2-recovery`), Edgion `f0b0d79cb`
+rejected a certificate after the handshake. At fork revision `9eb88ed`,
+the H2 proxy returned the hook error but released the live connection back
+to the pool. Reuse kept presenting the old handshake result after rotation.
+
+`proxy_to_h2_upstream` now calls `mark_shutdown()` on `InvalidCert` from
+`connected_to_upstream` before returning the original error. The connector
+skips that connection at release and selection. This leaves the failed
+request rejected and lets a later request negotiate a fresh identity.
+Other callback errors can be request-specific and retain their reuse policy.
+H1 and custom pumps already deny reuse on callback failure.
+
+The mark does not revoke earlier allocations. Applications must still verify
+identity on every assignment, including concurrent reuse. Revisit this boundary
+if verification moves after dispatch or a consumer skips the hook on reuse.
+The `test_request_body_seam` case
+`h2_invalid_cert_retires_only_the_rejected_connection` injects the verdict
+on cleartext H2 and records origin connections and requests. It covers new
+and reused connections and a request-local denial. The consumer owns actual
+TLS rotation verification.
+
 ## Fix Suggestions Not Accepted
 
 - "`more_streams_allowed()` already covers it" — it runs after the stream is

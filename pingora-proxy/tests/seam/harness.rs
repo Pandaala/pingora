@@ -467,6 +467,23 @@ impl ProxyHttp for SeamProxy {
         Ok(peer)
     }
 
+    async fn connected_to_upstream(
+        &self,
+        session: &mut Session,
+        _reused: bool,
+        _peer: &HttpPeer,
+        #[cfg(unix)] _fd: std::os::unix::io::RawFd,
+        #[cfg(windows)] _sock: std::os::windows::io::RawSocket,
+        _digest: Option<&pingora_core::protocols::Digest>,
+        _ctx: &mut Self::CTX,
+    ) -> Result<()> {
+        match session.get_header_bytes("x-reject-upstream") {
+            b"certificate" => Err(Error::new(ErrorType::InvalidCert)),
+            b"request" => Err(Error::new(ErrorType::HTTPStatus(403))),
+            _ => Ok(()),
+        }
+    }
+
     fn request_relay_plan(
         &self,
         session: &Session,

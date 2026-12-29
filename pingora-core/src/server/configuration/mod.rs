@@ -20,11 +20,11 @@
 //! * Error log file path
 
 use clap::Parser;
-use log::{debug, trace};
+use log::debug;
 use pingora_error::{Error, ErrorType::*, OrErr, Result};
 pub use pingora_runtime::RuntimeMetricsPollTimeHistogramScale;
 use pingora_runtime::{RuntimeMetricsOpts, RuntimeOpts};
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
 use std::ffi::OsString;
 use std::fs;
 use std::num::NonZeroU64;
@@ -34,6 +34,62 @@ use std::time::Duration;
 // default maximum upstream retries for retry-able proxy errors
 const DEFAULT_MAX_RETRIES: usize = 16;
 const MAX_RUNTIME_METRICS_POLL_TIME_HISTOGRAM_BUCKETS: usize = 1024;
+
+// Direct typed YAML decoding coerces quoted strings into numbers and booleans.
+// Let Serde infer the scalar first, then require the field's exact Rust type.
+fn strict_scalar<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    if !deserializer.is_human_readable() {
+        return T::deserialize(deserializer);
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Scalar<T> {
+        Value(T),
+    }
+    let Scalar::Value(value) = Scalar::<T>::deserialize(deserializer)?;
+    Ok(value)
+}
+
+// An omitted YAML list value means no binding. Reject an explicit null. Read
+// the elements as strings directly, including numeric-looking addresses.
+fn bind_addresses<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    if !deserializer.is_human_readable() {
+        return Vec::deserialize(deserializer);
+    }
+    struct Addresses(Option<Vec<String>>);
+    impl<'de> Deserialize<'de> for Addresses {
+        fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> de::Visitor<'de> for Visitor {
+                type Value = Addresses;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a list of bind addresses")
+                }
+
+                fn visit_unit<E: de::Error>(self) -> Result<Addresses, E> {
+                    Ok(Addresses(None))
+                }
+
+                fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Addresses, A::Error> {
+                    Vec::deserialize(de::value::SeqAccessDeserializer::new(seq))
+                        .map(|addresses| Addresses(Some(addresses)))
+                }
+            }
+            de.deserialize_any(Visitor)
+        }
+    }
+    let addresses = serde_saphyr::Spanned::<Addresses>::deserialize(deserializer)?;
+    match addresses.value.0 {
+        Some(values) => Ok(values),
+        None if addresses.defined.span().is_empty() => Ok(Vec::new()),
+        None => Err(de::Error::custom("expected a list of bind addresses")),
+    }
+}
 
 /// The configuration file
 ///
@@ -47,8 +103,10 @@ const MAX_RUNTIME_METRICS_POLL_TIME_HISTOGRAM_BUCKETS: usize = 1024;
 #[serde(default)]
 pub struct ServerConf {
     /// Version
+    #[serde(deserialize_with = "strict_scalar")]
     pub version: usize,
     /// Whether to run this process in the background.
+    #[serde(deserialize_with = "strict_scalar")]
     pub daemon: bool,
     /// When configured and `daemon` setting is `true`, error log will be written to the given
     /// file. Otherwise StdErr will be used.
@@ -71,15 +129,19 @@ pub struct ServerConf {
     // TODO: other OS path options should likely be `PathBuf` as well.
     pub working_directory: Option<PathBuf>,
     /// How many threads **each** service should get. The threads are not shared across services.
+    #[serde(deserialize_with = "strict_scalar")]
     pub threads: usize,
     /// Number of listener tasks to use per fd. This allows for parallel accepts.
+    #[serde(deserialize_with = "strict_scalar")]
     pub listener_tasks_per_fd: usize,
     /// Allow work stealing between threads of the same service. Default `true`.
+    #[serde(deserialize_with = "strict_scalar")]
     pub work_stealing: bool,
     /// Enable Tokio's experimental alternative timer on work-stealing service runtimes.
     ///
     /// Requires building with `--cfg tokio_unstable`. Ignored when
     /// [`Self::work_stealing`] is disabled.
+    #[serde(deserialize_with = "strict_scalar")]
     pub runtime_enable_alt_timer: bool,
     /// The path to CA file the SSL library should use. If empty, the default trust store location
     /// defined by the SSL library will be used.
@@ -90,64 +152,79 @@ pub struct ServerConf {
     ///
     /// WARNING: Disabling the s2n config cache can result in poor performance
     #[cfg(feature = "s2n")]
+    #[serde(deserialize_with = "strict_scalar")]
     pub s2n_config_cache_size: Option<usize>,
     /// Grace period in seconds before starting the final step of the graceful shutdown after signaling shutdown.
+    #[serde(deserialize_with = "strict_scalar")]
     pub grace_period_seconds: Option<u64>,
     /// Timeout in seconds of the final step for the graceful shutdown.
+    #[serde(deserialize_with = "strict_scalar")]
     pub graceful_shutdown_timeout_seconds: Option<u64>,
     // These options don't belong here as they are specific to certain services
     /// IPv4 addresses for a client connector to bind to. See
     /// [`ConnectorOptions`](crate::connectors::ConnectorOptions).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "bind_addresses")]
     pub client_bind_to_ipv4: Vec<String>,
     /// IPv6 addresses for a client connector to bind to. See
     /// [`ConnectorOptions`](crate::connectors::ConnectorOptions).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "bind_addresses")]
     pub client_bind_to_ipv6: Vec<String>,
     /// Keepalive pool size for client connections to upstream. See
     /// [`ConnectorOptions`](crate::connectors::ConnectorOptions).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "strict_scalar")]
     pub upstream_keepalive_pool_size: usize,
     /// Number of dedicated thread pools to use for upstream connection establishment.
     /// See [`ConnectorOptions`](crate::connectors::ConnectorOptions).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "strict_scalar")]
     pub upstream_connect_offload_threadpools: Option<usize>,
     /// Number of threads per dedicated upstream connection establishment pool.
     /// See [`ConnectorOptions`](crate::connectors::ConnectorOptions).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "strict_scalar")]
     pub upstream_connect_offload_thread_per_pool: Option<usize>,
     /// Number of dedicated thread pools to use for downstream TLS handshakes.
     /// See [`TlsSettings::set_offload_threadpool_from_server_conf`](crate::listeners::tls::TlsSettings::set_offload_threadpool_from_server_conf).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "strict_scalar")]
     pub downstream_tls_offload_threadpools: Option<usize>,
     /// Number of threads per dedicated downstream TLS handshake pool.
     /// See [`TlsSettings::set_offload_threadpool_from_server_conf`](crate::listeners::tls::TlsSettings::set_offload_threadpool_from_server_conf).
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "strict_scalar")]
     pub downstream_tls_offload_thread_per_pool: Option<usize>,
     /// When enabled allows TLS keys to be written to a file specified by the SSLKEYLOG
     /// env variable. This can be used by tools like Wireshark to decrypt upstream traffic
     /// for debugging purposes.
     /// Note: this is an _unstable_ field that may be renamed or removed in the future.
+    #[serde(deserialize_with = "strict_scalar")]
     pub upstream_debug_ssl_keylog: bool,
     /// The maximum number of retries that will be attempted when an error is
     /// retry-able (`e.retry() == true`) when proxying to upstream.
     ///
     /// This setting is a fail-safe and defaults to 16.
+    #[serde(deserialize_with = "strict_scalar")]
     pub max_retries: usize,
     /// Maximum number of retries for upgrade socket connect and accept operations.
     /// This controls how many times send_fds_to will retry connecting and how many times
     /// get_fds_from will retry accepting during graceful upgrades.
     /// The retry interval is 1 second between attempts.
     /// If not set, defaults to 5 retries.
+    #[serde(deserialize_with = "strict_scalar")]
     pub upgrade_sock_connect_accept_max_retries: Option<usize>,
     /// The maximum number of threads in each runtime's blocking thread pool.
     ///
     /// The blocking pool handles [`tokio::task::spawn_blocking`] tasks.
     /// When not set, the tokio default (512) is used.
+    #[serde(deserialize_with = "strict_scalar")]
     pub max_blocking_threads: Option<usize>,
     /// How long, in seconds, idle blocking threads are kept alive before being shut down.
     ///
     /// When not set, the tokio default (10 seconds) is used.
+    #[serde(deserialize_with = "strict_scalar")]
     pub blocking_threads_ttl_seconds: Option<u64>,
     /// Timeout durations greater than this threshold use Tokio's native timeout instead of
     /// Pingora's fast timeout.
@@ -155,12 +232,14 @@ pub struct ServerConf {
     /// This avoids retaining long-duration cancelled timers in Pingora's shared timer map until
     /// their original deadline. When not set, defaults to 900 seconds (15 minutes). Set to `null`
     /// to disable the Tokio fallback.
+    #[serde(deserialize_with = "strict_scalar")]
     pub fast_timeout_to_tokio_threshold_seconds: Option<u64>,
     /// Enable Tokio's poll-time histogram on runtimes created by this server.
     ///
     /// This adds two timestamp reads to every task poll, so it should be
     /// enabled deliberately when investigating runtime latency. Requires
     /// building with `--cfg tokio_unstable`.
+    #[serde(deserialize_with = "strict_scalar")]
     pub runtime_metrics_poll_time_histogram: bool,
     /// Bucket scale for Tokio's poll-time histogram.
     ///
@@ -169,11 +248,13 @@ pub struct ServerConf {
     /// Width of the first Tokio poll-time histogram bucket in microseconds.
     ///
     /// Ignored unless [`Self::runtime_metrics_poll_time_histogram`] is enabled.
+    #[serde(deserialize_with = "strict_scalar")]
     pub runtime_metrics_poll_time_histogram_resolution_micros: Option<u64>,
     /// Number of Tokio poll-time histogram buckets.
     ///
     /// Ignored unless [`Self::runtime_metrics_poll_time_histogram`] is enabled. Memory usage
     /// scales with runtimes × workers × buckets, so values above 1024 are rejected.
+    #[serde(deserialize_with = "strict_scalar")]
     pub runtime_metrics_poll_time_histogram_buckets: Option<usize>,
     /// When `daemon` is `true`, controls whether the parent process of the daemon fork waits for
     /// the child to signal readiness before exiting.
@@ -187,6 +268,7 @@ pub struct ServerConf {
     /// steps (such as sending `SIGQUIT` to the old process) until the new instance is fully ready
     /// to serve traffic. If the child does not signal in time, the parent exits with a non-zero
     /// exit code, causing systemd to abort the reload.
+    #[serde(deserialize_with = "strict_scalar")]
     pub daemon_wait_for_ready: bool,
     /// Timeout in seconds for the parent process to wait for the child to signal readiness during
     /// daemonization when [`Self::daemon_wait_for_ready`] is `true`.
@@ -195,6 +277,7 @@ pub struct ServerConf {
     /// exit code.
     ///
     /// Defaults to 600 seconds (10 minutes).
+    #[serde(deserialize_with = "strict_scalar")]
     pub daemon_ready_timeout_seconds: Option<NonZeroU64>,
     /// How long the child process will keep retrying `SIGUSR1` to the parent when the signal
     /// fails with a permission error (`EPERM`) during daemonization.
@@ -213,6 +296,7 @@ pub struct ServerConf {
     /// treated as fatal and logged without retrying.
     ///
     /// Defaults to 60 seconds.
+    #[serde(deserialize_with = "strict_scalar")]
     pub daemon_notify_timeout_seconds: Option<NonZeroU64>,
 }
 
@@ -347,18 +431,42 @@ impl ServerConf {
         }
     }
 
+    /// Decode and validate one server configuration. Empty documents select
+    /// defaults. Empty bind lists may use `[]` or omit the value. Boolean
+    /// and integer fields require typed scalars.
     pub fn from_yaml(conf_str: &str) -> Result<Self> {
-        trace!("Read conf file: {conf_str}");
-        let conf: ServerConf = serde_yaml::from_str(conf_str).or_err_with(ReadError, || {
-            format!("Unable to parse yaml conf {conf_str}")
-        })?;
-
-        trace!("Loaded conf: {conf:?}");
-        conf.validate()
+        // Keep extension keys opaque and let the derived visitor reject duplicate fields.
+        let options = serde_saphyr::options! {
+            emit_comments: false,
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::PassThrough,
+            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+            strict_booleans: true,
+            leading_zero_numbers_as_strings: true,
+            underscored_numbers_as_strings: true,
+            null_as_string: true,
+            with_snippet: false,
+        };
+        // Even without a snippet, parser errors can quote the value that failed to parse.
+        let document: serde_saphyr::Spanned<Option<Self>> =
+            serde_saphyr::from_str_with_options(conf_str, options).map_err(|err| {
+                match err.location() {
+                    Some(loc) => Error::explain(
+                        ReadError,
+                        format!("Unable to parse YAML configuration at line {}", loc.line()),
+                    ),
+                    None => Error::explain(ReadError, "Unable to parse YAML configuration"),
+                }
+            })?;
+        // Only an omitted document body selects defaults. A literal null is invalid.
+        match document.value {
+            Some(conf) => conf.validate(),
+            None if document.defined.span().is_empty() => Self::default().validate(),
+            None => Error::e_explain(ReadError, "Expected a server configuration"),
+        }
     }
 
     pub fn to_yaml(&self) -> String {
-        serde_yaml::to_string(self).unwrap()
+        serde_saphyr::to_string(self).unwrap()
     }
 
     pub fn validate(self) -> Result<Self> {
@@ -641,11 +749,91 @@ working_directory: /var/lib/pingora
             Some(std::path::Path::new("/var/lib/pingora"))
         );
 
-        let yaml = serde_yaml::to_value(&conf).unwrap();
-        assert_eq!(
-            yaml.get("working_directory"),
-            Some(&serde_yaml::Value::String("/var/lib/pingora".to_string()))
-        );
+        let yaml = conf.to_yaml();
+        assert_eq!(ServerConf::from_yaml(&yaml).unwrap(), conf);
+    }
+
+    #[test]
+    fn yaml_extensions_and_string_fields_preserve_server_defaults() {
+        let conf = ServerConf::from_yaml(
+            "extension: &extra {threads: 9}\n<<: *extra\npid_file: null\nca_file: null\n",
+        )
+        .unwrap();
+        assert_eq!(conf.threads, ServerConf::default().threads);
+        assert_eq!(conf.pid_file, "null");
+        assert_eq!(conf.ca_file, None);
+        assert_eq!(ServerConf::from_yaml(&conf.to_yaml()).unwrap(), conf);
+    }
+
+    #[test]
+    fn yaml_comments_do_not_change_the_configuration() {
+        let input = format!("# {}\nthreads: 3\n", "comment ".repeat(2048));
+        assert_eq!(ServerConf::from_yaml(&input).unwrap().threads, 3);
+        for empty in ["", "# comment", "---\n# comment\n..."] {
+            assert_eq!(ServerConf::from_yaml(empty).unwrap(), ServerConf::default());
+        }
+        for null in ["null", "~"] {
+            assert!(ServerConf::from_yaml(null).is_err());
+        }
+    }
+
+    #[test]
+    fn yaml_scalar_types_are_checked_before_conversion() {
+        for input in [
+            "upstream_debug_ssl_keylog: 'true'",
+            "daemon: \"false\"",
+            "threads: '2'",
+            "max_blocking_threads: \"2\"",
+            "grace_period_seconds: '0'",
+            "daemon_ready_timeout_seconds: '10'",
+            "threads: 1_000",
+            "threads: 0X02",
+            "threads: 002",
+            "threads: false",
+            "work_stealing: 1",
+            "daemon_ready_timeout_seconds: 0",
+        ] {
+            assert!(ServerConf::from_yaml(input).is_err(), "{input}");
+        }
+        let conf = ServerConf::from_yaml(
+            "upstream_debug_ssl_keylog: true\nthreads: 0x02\ndaemon_ready_timeout_seconds: 10",
+        )
+        .unwrap();
+        assert!(conf.upstream_debug_ssl_keylog);
+        assert_eq!(conf.threads, 2);
+        assert_eq!(conf.daemon_ready_timeout_seconds, NonZeroU64::new(10));
+        assert_eq!(ServerConf::from_yaml(&conf.to_yaml()).unwrap(), conf);
+    }
+
+    #[test]
+    fn yaml_bind_addresses_distinguish_omitted_values_from_null() {
+        let conf =
+            ServerConf::from_yaml("client_bind_to_ipv4:\nclient_bind_to_ipv6: # empty\n").unwrap();
+        assert!(conf.client_bind_to_ipv4.is_empty());
+        assert!(conf.client_bind_to_ipv6.is_empty());
+        for input in ["client_bind_to_ipv4: null", "client_bind_to_ipv6: ~"] {
+            assert!(ServerConf::from_yaml(input).is_err(), "{input}");
+        }
+        let conf =
+            ServerConf::from_yaml("client_bind_to_ipv4: [127.0.0.1]\nclient_bind_to_ipv6: ['::1']")
+                .unwrap();
+        assert_eq!(conf.client_bind_to_ipv4, ["127.0.0.1"]);
+        assert_eq!(conf.client_bind_to_ipv6, ["::1"]);
+    }
+
+    #[test]
+    fn yaml_errors_reject_ambiguous_configuration_without_exposing_input() {
+        for input in [
+            "threads: private-value",
+            "extension: private-value\nthreads: 1\nthreads: 2",
+            "extension: private-value\ndaemon: yes",
+            "extension: private-value\n---\nthreads: 2",
+        ] {
+            let error = ServerConf::from_yaml(input).unwrap_err();
+            assert_eq!(error.etype(), &ReadError);
+            assert!(error.cause.is_none());
+            assert!(!format!("{error:?}").contains("private-value"));
+        }
     }
 
     #[test]

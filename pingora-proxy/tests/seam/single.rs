@@ -304,6 +304,54 @@ fn plain_chunked_h1_request_reaches_h2_origin() {
 }
 
 #[test]
+fn h2_invalid_cert_retires_only_the_rejected_connection() {
+    // Only the upstream H2 pool is under test. Inject the handshake verdict
+    // at the application hook and observe actual connections at the origin.
+    let addr = init().h1_addr();
+    let upstream = spawn_scripted_h2_upstream(vec![H2UpstreamStep::Ok200; 3]);
+    let rec = upstream.rec();
+    RT.block_on(async {
+        let client = reqwest::Client::new();
+        let timeout = Duration::from_secs(5);
+        for (rejection, status) in [
+            ("certificate", 500),
+            ("", 200),
+            ("request", 403),
+            ("", 200),
+            ("certificate", 500),
+            ("", 200),
+        ] {
+            let (id, completion) = observe_completion();
+            let response = client
+                .get(format!("http://{addr}/"))
+                .header("x-port", upstream.port().to_string())
+                .header("x-h2", "1")
+                .header("x-max-h2-streams", "2")
+                .header("x-reject-upstream", rejection)
+                .header("x-observe-completion", id.into_header())
+                .timeout(timeout)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{}", rec.dump());
+            response.bytes().await.unwrap();
+            completion.wait(timeout, "upstream release").await;
+        }
+    });
+    // No dispatch on the first connection. A request-local denial leaves
+    // the second reusable until its own certificate rejection on reuse.
+    assert_eq!(rec.connections(), 3, "{}", rec.dump());
+    for (conn, expected) in [(0, 0), (1, 2), (2, 1)] {
+        assert_eq!(
+            rec.count(|e| matches!(e, UpEvent::ReqHeaders { conn: c, .. } if *c == conn)),
+            expected,
+            "{}",
+            rec.dump()
+        );
+    }
+}
+
+#[test]
 fn h2_error_no_retry_after_header_sent_on_reused_conn() {
     let ports = init();
     // Request 1 succeeds over h2 and pools the upstream h2 connection.

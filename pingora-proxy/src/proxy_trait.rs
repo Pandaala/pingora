@@ -1256,6 +1256,8 @@ pub trait ProxyHttp {
     /// This filter is called when the request just established or reused a connection to the upstream
     ///
     /// This filter allows user to log timing and connection related info.
+    /// Returning `InvalidCert` here retires the upstream HTTP/2 connection
+    /// from reuse. Already assigned streams still run their own checks.
     async fn connected_to_upstream(
         &self,
         _session: &mut Session,

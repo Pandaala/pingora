@@ -23,6 +23,7 @@ v2/v3 commits and review records remain provenance, not the current v4 layout.
 
 | Feature | Contract | Implementation center | Detail |
 | --- | --- | --- | --- |
+| Server configuration YAML | `ServerConf` uses `serde-saphyr` 2.2 with Rust 1.89. Parse failures expose only a fixed message and an optional line number. | core server configuration | [Codec and regression tests](../pingora-core/src/server/configuration/mod.rs) |
 | Request-target normalization | Empty or fragment-only header targets resolve explicitly to `/`, independent of URI parser version | pingora-http header construction and mutation | [Normalization guard](review/http1/empty-request-target-normalization.md) |
 | Inbound PROXY protocol | Per-handshake parser action before TLS, strict v1/v2 parsing, preserved raw peer | core listeners, L4 parser, digest | [proxy-protocol.md](features/proxy-protocol.md) |
 | Connection admission permit | `ConnectionFilter::admit` is consulted for every accepted stream (with `None` for a non-inet peer) and may return an opaque `ConnectionPermit` owned by the l4 `Stream` until it drops on any exit path; `should_accept`-only filters keep their decisions | core listeners (`connection_filter.rs`, `l4.rs`) and l4 stream | [connection-admission-permit.md](features/connection-admission-permit.md) |
@@ -32,6 +33,7 @@ v2/v3 commits and review records remain provenance, not the current v4 layout.
 | Response trailer lifecycle | Typed pre-trailer boundary, awaited application hook, H1 parsing/writing with session write bounds, planned framing capability, HTTP/1.0 downgrade | core H1, proxy trait and pumps | [response-trailers.md](features/response-trailers.md) |
 | Bounded response-head commit barrier | Default-Immediate final-head plan; opt-in hard-bounded Hold with Release/Replace/Fail, cache bypass, absolute deadline across response and concurrent upload waits, writer claim, released-head capability planning before downstream trailer hooks, and protocol-safe origin abandonment | proxy trait, shared response pipeline/sink, H1/H2 pumps, cache; Edgion Guardrail claimant | [response-head-commit-barrier.md](features/response-head-commit-barrier.md) |
 | H2 END_STREAM evidence and upload liveness | Combine decoded state, EOF, content length, and qualified wire evidence; never trust wire flag alone; bound non-progressing request writes and release abandoned reservations | H2 watcher, client/connector, proxy H2 | [h2-end-stream.md](features/h2-end-stream.md) |
+| H2 upstream certificate rejection | Retire the connection on `InvalidCert` from `connected_to_upstream` before releasing the session | proxy H2 and connector | [Shutdown and reuse](review/h2-grpc/h2-shutdown-connection-not-allocatable.md#certificate-rejection-before-dispatch) |
 | Downstream TLS offload cancellation | An offloaded handshake task is aborted when its caller stops waiting, including listener timeout | core TLS acceptors and offload runtime | [downstream-tls-offload.md](features/downstream-tls-offload.md) |
 
 The cross-cutting composition and ownership of request and response body

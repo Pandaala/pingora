@@ -527,6 +527,11 @@ where
             .connected_to_upstream(session, reused, peer, raw, client_session.digest(), ctx)
             .await
         {
+            // A rejected certificate belongs to the connection. Reuse would
+            // keep presenting the same identity even after origin rotation.
+            if matches!(e.etype, InvalidCert) {
+                client_session.conn.mark_shutdown();
+            }
             return (false, Some(e));
         }
 
