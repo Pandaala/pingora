@@ -94,8 +94,46 @@ All 32 `test_terminal_body_dispatch` integration tests passed on macOS with
 a temporary test configuration binding outbound connections to `127.0.0.1`
 because the `127.0.0.2` alias was unavailable.
 
+## H1 server tests during upstream sync
+
+**0.9.1 review, task 06 (06-h1-test-layout), accepted trade-off, 2026-12-29.**
+Keep `tests_stream`, `test_proxy_tasks` and `test_pipelining` in sibling files
+as recommended by [Test organization](../../AGENTS.md#test-organization).
+This keeps large private suites out of the session implementation at the cost
+of manually reconciling upstream edits to the original inline modules.
+At `3715b96`, `v1/server.rs` differed from `f86ffda` by +580/−2,528 lines.
+The three suites accounted for 2,709 of 4,098 lines in `v1/server_test*.rs`.
+
+A file-only `git merge-file` trial against `upstream/main` at `3f87e92` used
+the 0.9.1 file, identical to the merge base's copy. Two new header-count
+tests just before the absolute-form cases produced one 1,785-line test
+conflict including markers. Restoring pipelining alone left it unchanged.
+Inlining the upstream stream suite while keeping fork additions external
+and the three authority cases in their current module reduced it to 92 lines
+but added 1,407 lines to the parent. Moving those cases back as well cleared
+the test conflict but changed three fully qualified names. These measurements
+describe this snapshot only.
+
+During [sync](../maintenance/upstream-sync.md), compare upstream test edits
+by function and fixture. Apply stream changes in `server_tests_stream.rs`
+and keep the absolute-form, Host mismatch and CONNECT cases once each under
+`test_request_target_authority`. Their bodies match 0.9.1. Preserve the fork's
+trailer, reuse, HTTP/1.0, early-response and cancellation-timeout assertions.
+Compare fully qualified names, parameterized cases and ignored tests before
+and after reconciliation.
+
+The default core list contained 798 tests (17 ignored). All 169 H1 server
+cases passed, including 37 parameterized cases. Compiler-expanded test
+descriptors matched the default list and showed 804 tests (17 ignored) with
+`patched_http1`. Only `tests_stream::read_invalid_path` was added to H1 server
+coverage (170 total, 37 parameterized, none ignored). The feature check was
+static only. Stock httparse 1.10.1 lacks `Request::parse_unchecked`, so rerun
+the feature list and suite when a compatible parser is available.
+
 ## Revisit trigger
 
-Revisit only if a future extraction changes test identity, feature gating,
+Revisit if a future extraction changes test identity, feature gating,
 privacy, target/process topology, allocator ownership, or harness port behavior.
+Reconsider the H1 layout if repeated sync conflicts outweigh the benefit of
+separate suites or an alternative avoids manual merges while preserving names.
 Do not split small inline tests solely to reduce production-file line counts.
