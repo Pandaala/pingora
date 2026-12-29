@@ -96,6 +96,8 @@ The `status` inside each record is authoritative.
   attempt-local ownership of failed setup and forwarding.
 - [Custom request contract coverage](custom/custom-request-contract-coverage.md):
   actual-pump termination, framing rejection and stale source EOF tests.
+- [Shared proxy listener readiness](testing/proxy-listener-readiness.md):
+  wait for registered listeners under one deadline before the first request.
 - [Negative-test observation](testing/negative-tests-need-out-of-band-observation.md):
   failure-path negative assertions need out-of-band evidence and a positive
   control. H1 guards cover recorder surplus and same-batch sink termination.

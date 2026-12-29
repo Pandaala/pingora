@@ -61,10 +61,10 @@ use pingora_proxy::{
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct ExampleProxyHttps {}
 
@@ -1190,7 +1190,78 @@ impl ProxyHttp for ExampleProxyCache {
     }
 }
 
-fn test_main() {
+#[derive(Default)]
+struct Startup {
+    addresses: OnceLock<Vec<String>>,
+    #[cfg(unix)]
+    fds: OnceLock<pingora_core::server::ListenFds>,
+}
+
+impl Startup {
+    // The default service ready signal precedes listener construction. A fresh
+    // test server records each address in ListenFds only after bind + listen.
+    #[cfg(unix)]
+    fn is_bound(&self, address: &str, _deadline: Instant) -> bool {
+        self.fds
+            .get()
+            .is_some_and(|fds| fds.lock().get(address).is_some())
+    }
+
+    #[cfg(windows)]
+    fn is_bound(&self, address: &str, deadline: Instant) -> bool {
+        let mut addr: std::net::SocketAddr = address.parse().unwrap();
+        addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::net::TcpStream::connect_timeout(&addr, remaining.min(Duration::from_millis(100)))
+            .is_ok()
+    }
+}
+
+// All services receive the same per-server table. Capture it from one existing
+// service, without starting another runtime or opening probe connections.
+#[cfg(unix)]
+struct CaptureListeners<S> {
+    inner: S,
+    startup: Arc<Startup>,
+}
+
+#[cfg(unix)]
+#[async_trait]
+impl<S: Service> Service for CaptureListeners<S> {
+    async fn start_service(
+        &mut self,
+        fds: Option<pingora_core::server::ListenFds>,
+        shutdown: pingora_core::server::ShutdownWatch,
+        listeners_per_fd: usize,
+    ) {
+        let fds = fds.expect("missing listener table");
+        assert!(self.startup.fds.set(fds.clone()).is_ok());
+        self.inner
+            .start_service(Some(fds), shutdown, listeners_per_fd)
+            .await;
+    }
+
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn threads(&self) -> Option<usize> {
+        self.inner.threads()
+    }
+
+    fn runtime_opts_override(
+        &self,
+        global: &pingora_core::server::RuntimeOpts,
+    ) -> Option<pingora_core::server::RuntimeOpts> {
+        self.inner.runtime_opts_override(global)
+    }
+
+    fn listen_addresses(&self) -> Option<Vec<String>> {
+        self.inner.listen_addresses()
+    }
+}
+
+fn test_main(startup: Arc<Startup>) {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let opts: Vec<String> = vec![
@@ -1265,6 +1336,11 @@ fn test_main() {
         proxy_service_cache.add_tls_with_settings("0.0.0.0:6153", None, tls_settings);
     }
 
+    #[cfg(unix)]
+    let proxy_service_http = CaptureListeners {
+        inner: proxy_service_http,
+        startup: startup.clone(),
+    };
     let mut services: Vec<Box<dyn ServiceWithDependents>> = vec![
         Box::new(proxy_service_h2c),
         Box::new(proxy_service_http),
@@ -1277,6 +1353,11 @@ fn test_main() {
         services.push(proxy_service_https)
     }
 
+    let addresses = services
+        .iter()
+        .flat_map(|service| service.listen_addresses().expect("test proxy listeners"))
+        .collect();
+    startup.addresses.set(addresses).unwrap();
     set_compression_dict_path("tests/headers.dict");
     my_server.add_services(services);
     my_server.run_forever();
@@ -1288,25 +1369,32 @@ pub struct Server {
 
 impl Server {
     pub fn start() -> Self {
-        let server_handle = thread::spawn(|| {
-            test_main();
-        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let startup = Arc::new(Startup::default());
+        let state = startup.clone();
+        let server_handle = thread::spawn(move || test_main(state));
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let address = "127.0.0.1:6147";
-        loop {
-            if std::net::TcpStream::connect(address).is_ok() {
-                break;
-            }
+        let wait_until = |address: &str, ready: &dyn Fn() -> bool| loop {
             assert!(
                 !server_handle.is_finished(),
                 "Pingora test server exited before binding {address}"
             );
             assert!(
-                std::time::Instant::now() < deadline,
+                Instant::now() < deadline,
                 "Pingora test server failed to bind {address} within 10s"
             );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            if ready() {
+                break;
+            }
+            thread::sleep(
+                Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        };
+        wait_until("test proxy listeners", &|| {
+            startup.addresses.get().is_some()
+        });
+        for address in startup.addresses.get().unwrap() {
+            wait_until(address, &|| startup.is_bound(address, deadline));
         }
 
         Server {
